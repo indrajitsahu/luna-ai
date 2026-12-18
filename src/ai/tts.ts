@@ -62,8 +62,8 @@ export async function azureTts(apiKey: string, region: string, text: string, voi
   return Buffer.from(await r.arrayBuffer()).toString('base64')
 }
 
-/** Speech to text through Groq's free Whisper (any language), 16 kHz mono PCM16 in. */
-export async function groqTranscribe(apiKey: string, pcm: Buffer, fetchImpl: typeof fetch = fetch): Promise<string> {
+/** 16 kHz mono PCM16 wrapped in a WAV header. */
+export function pcm16Wav(pcm: Buffer): Buffer<ArrayBuffer> {
   const wav = Buffer.alloc(44 + pcm.length)
   wav.write('RIFF', 0)
   wav.writeUInt32LE(36 + pcm.length, 4)
@@ -78,6 +78,12 @@ export async function groqTranscribe(apiKey: string, pcm: Buffer, fetchImpl: typ
   wav.write('data', 36)
   wav.writeUInt32LE(pcm.length, 40)
   pcm.copy(wav, 44)
+  return wav
+}
+
+/** Speech to text through Groq's free Whisper (any language), 16 kHz mono PCM16 in. */
+export async function groqTranscribe(apiKey: string, pcm: Buffer, fetchImpl: typeof fetch = fetch): Promise<string> {
+  const wav = pcm16Wav(pcm)
   const form = new FormData()
   form.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav')
   form.append('model', 'whisper-large-v3-turbo')
@@ -86,7 +92,7 @@ export async function groqTranscribe(apiKey: string, pcm: Buffer, fetchImpl: typ
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}` },
     body: form,
-    signal: AbortSignal.timeout(20_000)
+    signal: AbortSignal.timeout(60_000)
   })
   if (!r.ok) throw new TtsError(`Groq Whisper HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 160)}`)
   return String(((await r.json()) as { text?: string }).text ?? '').trim()
@@ -184,4 +190,29 @@ export async function groqTts(apiKey: string, text: string, voice: string, fetch
     parts.push(wavToPcm24k(Buffer.from(await r.arrayBuffer())))
   }
   return Buffer.concat(parts).toString('base64')
+}
+
+/** Speech to text through Gemini audio understanding (voice-note fallback when there is no Groq key). */
+export async function geminiTranscribe(apiKey: string, model: string, pcm: Buffer, fetchImpl: typeof fetch = fetch): Promise<string> {
+  if (!apiKey) throw new TtsError('Gemini API key not set')
+  const r = await fetchImpl(`${API}/${model}:generateContent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    body: JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'Transcribe this voice note exactly, in the language spoken. Reply with only the transcript, nothing else. If there is no speech reply with nothing.' },
+            { inlineData: { mimeType: 'audio/wav', data: pcm16Wav(pcm).toString('base64') } }
+          ]
+        }
+      ],
+      generationConfig: { temperature: 0 }
+    }),
+    signal: AbortSignal.timeout(60_000)
+  })
+  if (!r.ok) throw new TtsError(`Gemini transcription HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 160)}`)
+  const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] }
+  return (j.candidates?.[0]?.content?.parts ?? []).map((x) => x.text ?? '').join('').trim()
 }

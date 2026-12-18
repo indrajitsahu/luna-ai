@@ -82,6 +82,8 @@ export interface ChatMessage {
   text: string
   ts: number
   sources?: WebSource[]
+  /** quoted message or highlighted excerpt this message replies to */
+  quote?: string
 }
 
 export interface MemoryItem {
@@ -177,6 +179,8 @@ export interface LunaApi {
   tts(text: string): Promise<{ ok: boolean; pcm?: string; error?: string }>
   /** fallback voice: 16 kHz PCM16 (base64) to text via Groq Whisper; ok:false when no Groq key */
   transcribe(pcm: string): Promise<{ ok: boolean; text?: string; error?: string }>
+  /** chat voice note (16 kHz PCM16 base64): Groq Whisper, else Gemini */
+  transcribeNote(pcm: string): Promise<{ ok: boolean; text?: string; engine?: string; error?: string }>
   /** fallback voice: one spoken turn through the text brain (never Gemini when quota is out) */
   fallbackTurn(text: string): Promise<{ ok: boolean; text?: string; mood?: string; sources?: WebSource[]; error?: string }>
   /** Gemini Live quota cooldown end (ms epoch), so speech skips Gemini TTS meanwhile */

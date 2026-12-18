@@ -88,3 +88,19 @@ describe('pickNeuralVoice', () => {
     expect(pickNeuralVoice('', 'English', 'male').name).toBe('en-IN-PrabhatNeural')
   })
 })
+
+describe('geminiTranscribe', () => {
+  it('sends the note as inline WAV audio and returns the transcript', async () => {
+    const { geminiTranscribe } = await import('../src/ai/tts')
+    let body: { contents: { parts: { inlineData?: { mimeType: string; data: string } }[] }[] } | null = null
+    const fake = (async (url: string, init: RequestInit) => {
+      expect(url).toContain('/gemini-x:generateContent')
+      body = JSON.parse(String(init.body))
+      return Response.json({ candidates: [{ content: { parts: [{ text: ' hello luna ' }] } }] })
+    }) as unknown as typeof fetch
+    expect(await geminiTranscribe('k', 'gemini-x', Buffer.alloc(3200), fake)).toBe('hello luna')
+    const audio = body!.contents[0].parts.find((p) => p.inlineData)!.inlineData!
+    expect(audio.mimeType).toBe('audio/wav')
+    expect(Buffer.from(audio.data, 'base64').toString('ascii', 0, 4)).toBe('RIFF')
+  })
+})

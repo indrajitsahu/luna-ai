@@ -33,6 +33,7 @@ const api: LunaApi = {
   onSettingsUpdated: (cb) => on('settings:updated', cb),
   tts: (text) => ipcRenderer.invoke('tts:speak', text),
   transcribe: (pcm) => ipcRenderer.invoke('stt:transcribe', pcm),
+  transcribeNote: (pcm) => ipcRenderer.invoke('stt:note', pcm),
   fallbackTurn: (text) => ipcRenderer.invoke('voice:fallbackTurn', text),
   voiceQuota: (until) => ipcRenderer.send('voice:quota', until),
   listVoices: () => ipcRenderer.invoke('voices:list'),

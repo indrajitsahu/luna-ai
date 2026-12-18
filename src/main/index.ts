@@ -36,7 +36,7 @@ import { parseSearchTag, tavilySearch, wikipediaSearch, type WebResult } from '.
 import { initDocs } from './docs'
 import { initGifs } from './gifs'
 import { settingPatch } from '../shared/settingCommands'
-import { GEMINI_TTS_MODELS, azureTts, elevenTts, geminiTts, groqTranscribe, groqTts } from '../ai/tts'
+import { GEMINI_TTS_MODELS, azureTts, elevenTts, geminiTranscribe, geminiTts, groqTranscribe, groqTts } from '../ai/tts'
 import { findVoice, pickNeuralVoice } from '../shared/voices'
 import { extractToolCalls, toolConfirmation, type TextToolCall } from '../ai/toolCallText'
 import { toneParams } from '../shared/voiceTone'
@@ -723,7 +723,7 @@ async function composeReply(text: string, cfg: BrainConfig, voice: boolean): Pro
   {
     const history = memory.recentTurns(16).map((t) => ({
       role: t.role === 'user' ? ('user' as const) : ('assistant' as const),
-      content: t.text
+      content: t.text.replace(/^\[quote\]([\s\S]*?)\[\/quote\]\n?/, (_m, q: string) => `(Replying to this quoted text: "${q.trim()}")\n`)
     }))
     const related = memory.recall(text, 6).map((m) => `- [${m.category}] ${m.content}`)
     const mode = voice
@@ -912,6 +912,28 @@ function wireIpc(): void {
     } catch (e) {
       return { ok: false, error: (e as Error).message }
     }
+  })
+  // chat voice note: Groq Whisper, else Gemini audio transcription (skipped while the Gemini quota cools down)
+  ipcMain.handle('stt:note', async (_e, pcm: string) => {
+    const buf = Buffer.from(String(pcm), 'base64')
+    const errors: string[] = []
+    const groq = settings.getSecret('groq')
+    if (groq) {
+      try {
+        return { ok: true, text: await groqTranscribe(groq, buf), engine: 'Groq Whisper' }
+      } catch (e) {
+        errors.push((e as Error).message)
+      }
+    }
+    const gem = settings.getSecret('gemini')
+    if (gem && !quotaOut()) {
+      try {
+        return { ok: true, text: await geminiTranscribe(gem, GEMINI_FALLBACK[0], buf), engine: 'Gemini' }
+      } catch (e) {
+        errors.push((e as Error).message)
+      }
+    }
+    return { ok: false, error: errors.join('; ') || 'no Groq or Gemini key for transcription' }
   })
   ipcMain.handle('voice:fallbackTurn', async (_e, text: string) => {
     const t = String(text ?? '').slice(0, 2000)

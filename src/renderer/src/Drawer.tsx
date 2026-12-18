@@ -7,6 +7,7 @@ import { ScreenTab } from './drawer/ScreenTab'
 import { BrainSettings } from './drawer/BrainSettings'
 import { SpotifyCard } from './drawer/SpotifyCard'
 import { DocsTab } from './drawer/DocsTab'
+import { MicCapture, int16ToBase64 } from './voice/audio'
 
 export const drawerTabs: { id: string; label: string; render: () => React.JSX.Element }[] = []
 
@@ -156,18 +157,43 @@ export function Drawer(): React.JSX.Element {
   )
 }
 
+const QUOTE_MAX = 1000
+const NOTE_MAX_MS = 120_000
+
+/** Messages sent with a quote carry it as a [quote]...[/quote] prefix (stored that way in memory). */
+function splitQuote(m: ChatMessage): ChatMessage {
+  const q = m.text.match(/^\[quote\]([\s\S]*?)\[\/quote\]\n?/)
+  return q ? { ...m, quote: q[1].trim(), text: m.text.slice(q[0].length) } : m
+}
+
+const fmtTime = (ms: number): string => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`
+
+type Recognition = { lang: string; continuous: boolean; interimResults: boolean; onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null; onerror: (() => void) | null; start(): void; stop(): void }
+
 function Chat(): React.JSX.Element {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [thinking, setThinking] = useState(false)
   const [live, setLive] = useState<{ user: string; luna: string }>({ user: '', luna: '' })
   const [input, setInput] = useState('')
+  const [quote, setQuoteState] = useState<string | null>(null)
+  const quoteRef = useRef<string | null>(null)
+  const setQuote = (q: string | null): void => {
+    quoteRef.current = q
+    setQuoteState(q)
+  }
+  const [pill, setPill] = useState<{ x: number; y: number; text: string } | null>(null)
+  const [rec, setRec] = useState<{ start: number; now: number } | null>(null)
+  const [noteMsg, setNoteMsg] = useState('')
   const endRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const recRef = useRef<{ mic: MicCapture; chunks: Int16Array[]; voiced: number; timer: number; sr: Recognition | null; srText: string } | null>(null)
 
   useEffect(() => {
     const luna = window.luna
-    const add = (m: ChatMessage): void => setMessages((list) => [...list.slice(-200), m])
+    const add = (m: ChatMessage): void => setMessages((list) => [...list.slice(-200), splitQuote(m)])
     const greeting: ChatMessage = { from: 'luna', text: 'Hi! Type here, or press Alt+Space / the Talk button to speak with me.', ts: Date.now() }
-    void luna.chatHistory().then((h) => setMessages((list) => [...(h.length ? h : [greeting]), ...list]))
+    void luna.chatHistory().then((h) => setMessages((list) => [...(h.length ? h.map(splitQuote) : [greeting]), ...list]))
     const offs = [
       luna.onChat((m) => {
         if (m.from !== 'user') setThinking(false)
@@ -180,25 +206,131 @@ function Chat(): React.JSX.Element {
         } else setLive((l) => ({ ...l, [t.from]: t.text }))
       })
     ]
-    return () => offs.forEach((o) => o())
+    return () => {
+      offs.forEach((o) => o())
+      stopRecording(false)
+    }
   }, [])
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, live, thinking])
 
-  const send = (): void => {
-    const text = input.trim()
+  const sendText = (raw: string): void => {
+    const text = raw.trim()
     if (!text) return
-    setInput('')
-    setMessages((m) => [...m, { from: 'user', text, ts: Date.now() }])
+    const q = quoteRef.current
+    setQuote(null)
+    setMessages((m) => [...m, { from: 'user', text, ts: Date.now(), ...(q ? { quote: q } : {}) }])
     setThinking(true)
     window.setTimeout(() => setThinking(false), 60_000)
-    window.luna.sendChat(text)
+    window.luna.sendChat(q ? `[quote]${q}[/quote]\n${text}` : text)
   }
 
-  const bubble = (m: { from: string; text: string; sources?: ChatMessage['sources'] }, key: string, faded = false): React.JSX.Element => (
-    <div key={key} className={`flex ${m.from === 'user' ? 'justify-end' : m.from === 'system' ? 'justify-center' : 'justify-start'}`}>
+  const send = (): void => {
+    if (!input.trim()) return
+    sendText(input)
+    setInput('')
+  }
+
+  const quoteIt = (text: string): void => {
+    const t = text.trim().replace(/\[\/?quote\]/g, '')
+    if (!t) return
+    setQuote(t.length > QUOTE_MAX ? `${t.slice(0, QUOTE_MAX)}...` : t)
+    setPill(null)
+    window.getSelection()?.removeAllRanges()
+    inputRef.current?.focus()
+  }
+
+  // highlight text inside a message: a small "Ask Luna" pill appears above the selection
+  const onSelect = (): void => {
+    window.setTimeout(() => {
+      const sel = window.getSelection()
+      const text = sel?.toString().trim() ?? ''
+      const box = listRef.current
+      if (!sel || !text || !box || sel.rangeCount === 0 || !box.contains(sel.anchorNode)) return setPill(null)
+      const r = sel.getRangeAt(0).getBoundingClientRect()
+      const b = box.getBoundingClientRect()
+      setPill({ x: Math.min(Math.max(r.left + r.width / 2 - b.left, 50), b.width - 50), y: r.top - b.top + box.scrollTop - 34, text })
+    }, 0)
+  }
+
+  // ---------- voice note: click to record, click again to stop and send the transcript ----------
+
+  const stopRecording = (transcribe: boolean): void => {
+    const r = recRef.current
+    if (!r) return
+    recRef.current = null
+    window.clearInterval(r.timer)
+    r.mic.stop()
+    try {
+      r.sr?.stop()
+    } catch {
+      // already stopped
+    }
+    setRec(null)
+    if (!transcribe) return
+    const n = r.chunks.reduce((a, c) => a + c.length, 0)
+    if (n < 16000 * 0.4) return setNoteMsg('Too short: hold on a moment longer next time.')
+    // speech models invent sentences from silence: a note with almost no voice is never sent
+    if (r.voiced < 5) return setNoteMsg('No speech heard in that note.')
+    const pcm = new Int16Array(n)
+    let o = 0
+    for (const c of r.chunks) {
+      pcm.set(c, o)
+      o += c.length
+    }
+    setNoteMsg('Transcribing...')
+    void window.luna.transcribeNote(int16ToBase64(pcm)).then(async (res) => {
+      // last resort: what the browser's own recognizer heard while recording
+      if (!res.ok) await new Promise((ok) => window.setTimeout(ok, 400))
+      const text = res.ok ? (res.text ?? '') : r.srText
+      if (text.trim()) {
+        setNoteMsg('')
+        sendText(text)
+      } else setNoteMsg(res.ok ? 'No speech heard in that note.' : `Could not transcribe: ${res.error ?? 'unknown error'}. Add a Groq key in Settings for Whisper.`)
+    })
+  }
+
+  const startRecording = async (): Promise<void> => {
+    setNoteMsg('')
+    const mic = new MicCapture()
+    const r = { mic, chunks: [] as Int16Array[], voiced: 0, timer: 0, sr: null as Recognition | null, srText: '' }
+    mic.onChunk = (c) => {
+      r.chunks.push(c.pcm)
+      if (c.rms > 0.03) r.voiced++
+    }
+    try {
+      await mic.start()
+    } catch (e) {
+      return setNoteMsg(`Microphone unavailable: ${(e as Error).message}`)
+    }
+    const SR = (window as unknown as { webkitSpeechRecognition?: new () => Recognition }).webkitSpeechRecognition
+    if (SR) {
+      try {
+        const sr = new SR()
+        sr.lang = navigator.language || 'en-US'
+        sr.continuous = true
+        sr.interimResults = false
+        sr.onresult = (e) => (r.srText = Array.from(e.results, (x) => x[0]?.transcript ?? '').join(' '))
+        sr.onerror = () => undefined
+        sr.start()
+        r.sr = sr
+      } catch {
+        r.sr = null
+      }
+    }
+    const start = Date.now()
+    r.timer = window.setInterval(() => {
+      setRec({ start, now: Date.now() })
+      if (Date.now() - start > NOTE_MAX_MS) stopRecording(true)
+    }, 250)
+    recRef.current = r
+    setRec({ start, now: start })
+  }
+
+  const bubble = (m: { from: string; text: string; sources?: ChatMessage['sources']; quote?: string }, key: string, faded = false): React.JSX.Element => (
+    <div key={key} className={`group/msg relative flex items-center gap-1 ${m.from === 'user' ? 'flex-row-reverse' : m.from === 'system' ? 'justify-center' : ''}`}>
       <div
         className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3 py-2 text-sm leading-snug ${faded ? 'opacity-60' : ''} ${
           m.from === 'user'
@@ -208,6 +340,11 @@ function Chat(): React.JSX.Element {
               : 'rounded-bl-md border border-white/5 bg-white/[0.04] text-zinc-200'
         }`}
       >
+        {m.quote && (
+          <div className={`mb-1.5 line-clamp-3 whitespace-pre-wrap rounded-lg border-l-2 px-2 py-1 text-[11px] ${m.from === 'user' ? 'border-cyan-200/60 bg-black/20 text-cyan-100/70' : 'border-luna/60 bg-black/20 text-zinc-400'}`}>
+            {m.quote}
+          </div>
+        )}
         {m.text}
         {!!m.sources?.length && (
           <div className="mt-1.5 flex flex-wrap gap-1 whitespace-normal">
@@ -224,12 +361,44 @@ function Chat(): React.JSX.Element {
           </div>
         )}
       </div>
+      {!faded && m.from !== 'system' && (
+        <button
+          onClick={() => quoteIt(m.text)}
+          title="Reply"
+          className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-zinc-500 opacity-0 transition hover:bg-white/10 hover:text-luna group-hover/msg:opacity-100"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M9 14L4 9l5-5" />
+            <path d="M4 9h10a6 6 0 0 1 6 6v5" />
+          </svg>
+        </button>
+      )}
     </div>
   )
 
   return (
     <div className="flex h-full flex-col">
-      <div className="scroll-thin flex-1 space-y-2 overflow-y-auto px-4 py-3">
+      <div
+        ref={listRef}
+        onMouseUp={onSelect}
+        onMouseDown={(e) => !(e.target as HTMLElement).closest('[data-pill]') && setPill(null)}
+        onScroll={() => pill && setPill(null)}
+        className="scroll-thin relative flex-1 space-y-2 overflow-y-auto px-4 py-3"
+      >
+        {pill && (
+          <button
+            data-pill
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => quoteIt(pill.text)}
+            style={{ left: pill.x, top: Math.max(pill.y, 2) }}
+            className="absolute z-20 flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full border border-luna/40 bg-ink/95 px-2.5 py-1 text-[11px] font-medium text-luna shadow-[0_4px_18px_rgba(0,0,0,0.5)] hover:bg-luna/20 hover:text-white"
+          >
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M7 7h4v4H8.5c0 2 1 3 2.5 3.5V17c-3 -0.5 -4 -3 -4 -6V7zm8 0h4v4h-2.5c0 2 1 3 2.5 3.5V17c-3 -0.5 -4 -3 -4 -6V7z" />
+            </svg>
+            Ask Luna
+          </button>
+        )}
         {messages.map((m, i) => bubble(m, `${m.ts}-${i}`))}
         {live.user && bubble({ from: 'user', text: live.user }, 'live-user', true)}
         {live.luna && bubble({ from: 'luna', text: live.luna }, 'live-luna', true)}
@@ -245,18 +414,53 @@ function Chat(): React.JSX.Element {
         <div ref={endRef} />
       </div>
       <div className="p-3">
-        <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 focus-within:border-luna/40">
-          <input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && send()}
-            placeholder="Message Luna..."
-            className="flex-1 bg-transparent text-sm outline-none placeholder:text-zinc-600"
-            autoFocus
-          />
-          <button onClick={send} className="text-xs font-medium text-luna hover:text-white">
-            Send
+        {quote && (
+          <div className="mb-1.5 flex items-start gap-2 rounded-xl border border-white/10 bg-white/[0.04] py-1.5 pl-2 pr-1">
+            <div className="min-w-0 flex-1 border-l-2 border-luna/70 pl-2">
+              <div className="text-[10px] font-medium text-luna">Replying to</div>
+              <div className="line-clamp-2 whitespace-pre-wrap text-[11px] text-zinc-400">{quote}</div>
+            </div>
+            <button onClick={() => setQuote(null)} title="Cancel reply" className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-zinc-500 hover:bg-white/10 hover:text-zinc-200">
+              <svg width="10" height="10" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3" fill="none">
+                <path d="M6 6l12 12M18 6L6 18" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+        )}
+        {noteMsg && <div className="mb-1 truncate px-1 text-[11px] text-zinc-500" title={noteMsg}>{noteMsg}</div>}
+        <div className={`flex items-center gap-2 rounded-xl border bg-white/[0.03] px-3 py-2 ${rec ? 'border-red-400/50' : 'border-white/10 focus-within:border-luna/40'}`}>
+          {rec ? (
+            <div className="flex flex-1 items-center gap-2 text-sm text-red-300">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />
+              Recording {fmtTime(rec.now - rec.start)}
+              <span className="text-[11px] text-zinc-500">click the mic to send</span>
+            </div>
+          ) : (
+            <input
+              ref={inputRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && send()}
+              placeholder={quote ? 'Ask about the quote...' : 'Message Luna...'}
+              className="flex-1 bg-transparent text-sm outline-none placeholder:text-zinc-600"
+              autoFocus
+            />
+          )}
+          <button
+            onClick={() => (rec ? stopRecording(true) : void startRecording())}
+            title={rec ? 'Stop and send voice note' : 'Record a voice note'}
+            className={`grid h-7 w-7 place-items-center rounded-full transition ${rec ? 'animate-pulse bg-red-500/90 text-white shadow-[0_0_14px_rgba(239,68,68,0.8)]' : 'text-zinc-400 hover:bg-white/10 hover:text-luna'}`}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+              <rect x="9" y="3" width="6" height="11" rx="3" fill={rec ? 'currentColor' : 'none'} />
+              <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+            </svg>
           </button>
+          {!rec && (
+            <button onClick={send} className="text-xs font-medium text-luna hover:text-white">
+              Send
+            </button>
+          )}
         </div>
       </div>
     </div>
