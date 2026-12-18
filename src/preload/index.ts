@@ -60,7 +60,24 @@ const api: LunaApi = {
   onConfirmations: (cb) => on('confirmations', cb),
   respondConfirmation: (id, approved) => ipcRenderer.send('confirm:respond', id, approved),
   onDoc: (cb) => on('doc', cb),
-  onMemoriesChanged: (cb) => on('memories-changed', cb)
+  onMemoriesChanged: (cb) => on('memories-changed', cb),
+  setLaunchAtStartup: (v) => ipcRenderer.send('startup:set', v),
+  getLaunchAtStartup: () => ipcRenderer.invoke('startup:get'),
+  studio: {
+    getDiagram: () => ipcRenderer.invoke('studio:get'),
+    onDiagram: (cb) => on('studio:diagram', cb),
+    moveNode: (id, x, y, z) => ipcRenderer.send('studio:move', id, x, y, z),
+    addNode: (label, type) => ipcRenderer.send('studio:add', label, type),
+    connect: (from, to) => ipcRenderer.send('studio:connect', from, to),
+    removeNode: (id) => ipcRenderer.send('studio:remove', id),
+    exportDiagram: (format) => ipcRenderer.invoke('studio:export', format),
+    onHandMode: (cb) => {
+      void ipcRenderer.invoke('studio:hand-mode:get').then(cb)
+      return on('studio:hand-mode', cb)
+    },
+    setHandMode: (m) => ipcRenderer.send('studio:hand-mode:set', m),
+    closeStudio: () => ipcRenderer.send('studio:close')
+  }
 }
 
 contextBridge.exposeInMainWorld('luna', api)

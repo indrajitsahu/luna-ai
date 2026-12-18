@@ -152,5 +152,47 @@ export interface LunaApi {
   respondConfirmation(id: string, approved: boolean): void
   onDoc(cb: (d: DocPayload) => void): () => void
   onMemoriesChanged(cb: () => void): () => void
+  studio: StudioApi
+  setLaunchAtStartup(on: boolean): void
+  getLaunchAtStartup(): Promise<boolean>
 
+}
+
+// ---------- Phase 3: 3D Studio ----------
+
+export type NodeType = 'Service' | 'Database' | 'Cache' | 'Queue' | 'Client' | 'AI Agent'
+
+export interface DiagramNode {
+  id: string
+  label: string
+  type: NodeType
+  color: string
+  x: number
+  y: number
+  z: number
+}
+
+export interface DiagramEdge {
+  id: string
+  from: string
+  to: string
+  label?: string
+}
+
+export interface Diagram {
+  nodes: DiagramNode[]
+  edges: DiagramEdge[]
+}
+
+export interface StudioApi {
+  getDiagram(): Promise<Diagram>
+  onDiagram(cb: (d: Diagram) => void): () => void
+  moveNode(id: string, x: number, y: number, z: number): void
+  addNode(label: string, type: NodeType): void
+  connect(from: string, to: string): void
+  removeNode(id: string): void
+  exportDiagram(format: 'png' | 'json' | 'mermaid'): Promise<ToolResult>
+  onHandMode(cb: (mode: 'studio' | 'pet' | 'off') => void): () => void
+  setHandMode(mode: 'studio' | 'pet' | 'off'): void
+  closeStudio(): void
 }

@@ -3,6 +3,7 @@ import { FaceEngine } from '@pet/FaceEngine'
 import { BehaviorEngine } from '@pet/BehaviorEngine'
 import { LiveVoice } from './voice/LiveVoice'
 import { WakeWord } from './voice/WakeWord'
+import { HandTracker } from './vision/HandTracker'
 import type { LunaSettings, VoiceStatus } from '@shared/types'
 
 interface BatteryManagerLike {
@@ -47,6 +48,7 @@ export function PetView(): React.JSX.Element {
 
     let settings: LunaSettings | null = null
     const wake = new WakeWord()
+    let hands: HandTracker | null = null
 
     const voice = new LiveVoice({
       state: (s) => {
@@ -130,6 +132,22 @@ export function PetView(): React.JSX.Element {
         else if (cmd.type === 'bridge') voice.setBridge(!!cmd.on)
       }),
       luna.onDragX((x) => b.dragMove(x)),
+      luna.studio.onHandMode((mode) => {
+        if (mode === 'pet' && !hands) {
+          hands = new HandTracker('pet')
+          hands.onEvents = (events) => {
+            for (const e of events) {
+              if (e.type === 'wave') b.play('waveBack', 3)
+              else if (e.type === 'pet') b.petByHand(e.amount)
+            }
+          }
+          hands.start().catch((err: Error) => console.warn('[hands]', err.message))
+          b.setEmotion('curious', 0.7)
+        } else if (mode !== 'pet' && hands) {
+          hands.stop()
+          hands = null
+        }
+      }),
       b.attachDeviceMotion()
     ]
 
@@ -146,6 +164,7 @@ export function PetView(): React.JSX.Element {
       window.clearInterval(ampTimer)
       voice.stop()
       wake.stop()
+      hands?.stop()
       b.stopSpeech()
       face.stop()
       petRuntime.current = null

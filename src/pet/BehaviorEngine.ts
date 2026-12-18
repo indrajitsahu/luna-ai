@@ -349,6 +349,13 @@ export class BehaviorEngine {
     else this.play('giggle', P_POKE)
   }
 
+  /** a hand stroking across the top of the camera frame pets her */
+  petByHand(amount: number): void {
+    if (this.state === 'sleep') return
+    this.markInput()
+    this.rub = Math.min(2, this.rub + amount)
+  }
+
   /** pointer moving over the pet; rubbing the top of the head soothes her */
   hoverMove(nx: number, ny: number, dist: number): void {
     if (ny < 0.5 && nx > 0.15 && nx < 0.85) this.rub = Math.min(2, this.rub + dist * 1.6)
@@ -819,6 +826,19 @@ export const GESTURES: Record<string, GestureFn> = {
     }
     b.face.emit('heart', { count: 2 })
     yield 800
+  },
+
+  *waveBack(b) {
+    b.gestureMood = 'joy'
+    b.face.emit('sparkle', { count: 3 })
+    for (let i = 0; i < 8; i++) {
+      const sd = i % 2 ? 1 : -1
+      b.ov({ headX: sd * 0.03, headTilt: sd * 0.14 })
+      yield 140
+    }
+    b.clearOv()
+    b.face.emit('heart')
+    yield 500
   },
 
   *love(b) {

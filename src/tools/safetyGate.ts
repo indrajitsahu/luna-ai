@@ -226,6 +226,8 @@ const AUTO_TOOLS = new Set([
   'add_diagram_node',
   'connect_diagram_nodes',
   'clear_diagram',
+  'remove_diagram_node',
+  'export_diagram',
   'read_screen',
   'watch_screen',
   'start_screen_recording',

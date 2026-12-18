@@ -19,6 +19,7 @@ import os from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { settings } from './settings'
 import { ToolHost } from './tools'
+import { initStudio } from './studio'
 import { MemoryStore, today } from '../memory/store'
 import { runHygiene } from '../memory/hygiene'
 import { routerChat, routerModels, type RouterConfig } from '../ai/routerClient'
@@ -691,10 +692,27 @@ if (!app.requestSingleInstanceLock()) {
     })
 
     wireIpc()
+    initStudio({
+      tools,
+      send,
+      loadView,
+      webPreferences,
+      attachKillSwitch,
+      onKill,
+      register: (w) => {
+        extraWindows.push(w)
+        w.on('closed', () => extraWindows.splice(extraWindows.indexOf(w), 1))
+      }
+    })
+    ipcMain.on('startup:set', (_e, on: boolean) => {
+      if (app.isPackaged) app.setLoginItemSettings({ openAtLogin: !!on, args: ['--hidden'] })
+    })
+    ipcMain.handle('startup:get', () => app.getLoginItemSettings().openAtLogin)
     for (const r of ipcReady) r({ tools, send, chat })
     createPet()
     createDrawer()
     registerHotkeys()
+    if (!settings.data.onboarded) drawer?.once('ready-to-show', () => showDrawer())
 
     tray = new Tray(trayIcon())
     tray.setToolTip('Luna')

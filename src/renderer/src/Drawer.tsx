@@ -3,6 +3,7 @@ import { marked } from 'marked'
 import type { ChatMessage, DocPayload, LunaSettings, MemoryItem, PendingConfirmation, VoiceState } from '@shared/types'
 import { GESTURE_NAMES, MOOD_NAMES } from '@pet/BehaviorEngine'
 import { Card, Field, Section, Slider, Toggle, btn } from './drawer/ui'
+import { Onboarding } from './drawer/Onboarding'
 
 export const drawerTabs: { id: string; label: string; render: () => React.JSX.Element }[] = []
 
@@ -132,6 +133,8 @@ export function Drawer(): React.JSX.Element {
             ))}
           </div>
         )}
+
+        {settings && !settings.onboarded && <Onboarding settings={settings} done={() => setTab('chat')} />}
 
         <main className="relative min-h-0 flex-1">
           <div className={tab === 'chat' ? 'h-full' : 'hidden'}>
@@ -518,6 +521,26 @@ function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch
         </div>
       </Section>
 
+      <Section title="Hands & Studio">
+        <div className="flex flex-wrap gap-1.5">
+          <button className={btn} onClick={() => window.luna.studio.setHandMode('studio')}>
+            Open 3D Studio (hands)
+          </button>
+          <button className={btn} onClick={() => window.luna.studio.setHandMode('pet')}>
+            Hand play with Luna
+          </button>
+          <button className={btn} onClick={() => window.luna.studio.setHandMode('off')}>
+            Camera off
+          </button>
+        </div>
+        <div className="text-[11px] text-zinc-500">Webcam stays off until you turn it on here or by voice. Esc Esc always turns it off.</div>
+      </Section>
+
+      <Section title="System">
+        <StartupToggle />
+        <Toggle label="Show setup again" hint="Re-run the first-launch setup" on={false} set={() => patch({ onboarded: false })} />
+      </Section>
+
       <Section title="Integrations">
         <SecretField label="Spotify Web API token (optional)" has={s.hasSpotifyToken} name="spotify" hint="Without it Luna opens a Spotify search instead of playing directly." />
       </Section>
@@ -533,6 +556,22 @@ function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch
         </div>
       </Card>
     </div>
+  )
+}
+
+function StartupToggle() {
+  const [on, setOn] = useState(false)
+  useEffect(() => void window.luna.getLaunchAtStartup().then(setOn), [])
+  return (
+    <Toggle
+      label="Launch at Windows startup"
+      hint="Applies to the installed app (not dev mode)"
+      on={on}
+      set={(v) => {
+        setOn(v)
+        window.luna.setLaunchAtStartup(v)
+      }}
+    />
   )
 }
 

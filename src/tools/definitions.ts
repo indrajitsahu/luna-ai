@@ -123,5 +123,35 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
       'Start talking to Alexa (or another voice assistant in the room) on the user\'s behalf. After calling, say "Alexa, <request>" out loud, then wait for Alexa\'s reply.',
     parameters: obj({ request: str('what to ask Alexa'), language: str('language', ['english', 'hindi']) }, ['request'])
   },
-  { name: 'end_alexa_bridge', description: 'Stop talking to Alexa and report back to the user.' }
+  { name: 'end_alexa_bridge', description: 'Stop talking to Alexa and report back to the user.' },
+  {
+    name: 'toggle_hand_tracking',
+    description:
+      'Turn webcam hand tracking on or off (runs locally). mode "studio" opens the 3D Studio for building diagrams with hands; mode "pet" lets the user wave at or pet Luna.',
+    parameters: obj({ enabled: bool('true to turn on'), mode: str('where hands are used', ['studio', 'pet']) }, ['enabled'])
+  },
+  {
+    name: 'add_diagram_node',
+    description: 'Add a glowing 3D block to the Studio architecture diagram (opens the Studio if needed). Returns the node id.',
+    parameters: obj(
+      {
+        label: str('short label, e.g. "Auth Service"'),
+        type: str('block type', ['Service', 'Database', 'Cache', 'Queue', 'Client', 'AI Agent']),
+        color: str('optional CSS color, e.g. #ff8a3d')
+      },
+      ['label', 'type']
+    )
+  },
+  {
+    name: 'connect_diagram_nodes',
+    description: 'Draw an animated connection between two diagram nodes, by label or id.',
+    parameters: obj({ from: str('source node label or id'), to: str('target node label or id'), label: str('optional edge label') }, ['from', 'to'])
+  },
+  { name: 'remove_diagram_node', description: 'Remove a node (and its edges) by label or id.', parameters: obj({ node: str('label or id') }, ['node']) },
+  { name: 'clear_diagram', description: 'Remove every node and edge from the Studio diagram.' },
+  {
+    name: 'export_diagram',
+    description: 'Save the Studio diagram to Documents/Luna/diagrams as png, json or mermaid.',
+    parameters: obj({ format: str('file format', ['png', 'json', 'mermaid']), name: str('optional file name') }, ['format'])
+  }
 ]
