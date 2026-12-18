@@ -10,6 +10,7 @@ import {
   protocol,
   screen,
   session,
+  shell,
   Tray,
   type Rectangle
 } from 'electron'
@@ -26,7 +27,9 @@ import { runHygiene } from '../memory/hygiene'
 import type { ChatMessage as LlmMessage } from '../ai/routerClient'
 import { brainChat, brainTest, type BrainConfig, type BrainOptions, type ChatFn } from '../ai/textBrain'
 import { probeLive } from '../ai/liveProbe'
-import { liveModelChain } from '../shared/providers'
+import { GEMINI_FALLBACK, liveModelChain } from '../shared/providers'
+import { geminiChat } from '../ai/gemini'
+import { parseSearchTag, tavilySearch, wikipediaSearch, type WebResult } from '../ai/webSearch'
 import { initDocs } from './docs'
 import { initGifs } from './gifs'
 import { settingPatch } from '../shared/settingCommands'
@@ -34,7 +37,7 @@ import { GEMINI_TTS_MODELS, elevenTts, geminiTts } from '../ai/tts'
 import { CHAT_MOODS, parseChatReply } from '../ai/chatReply'
 import { personaPrompt } from '../ai/prompts'
 import { TOOL_DECLARATIONS } from '../tools/definitions'
-import { SECRET_NAMES, type ChatMessage, type LunaSettings, type SecretName, type SystemPulse, type VoiceState } from '../shared/types'
+import { SECRET_NAMES, type WebSource, type ChatMessage, type LunaSettings, type SecretName, type SystemPulse, type VoiceState } from '../shared/types'
 
 const DRAWER_W = 440
 const DRAWER_H = 680
@@ -94,8 +97,51 @@ function notifyVoice(text: string): void {
   if (voiceState.status === 'listening' || voiceState.status === 'speaking') pet?.webContents.send('voice:command', { type: 'text', text })
 }
 
-function chat(from: ChatMessage['from'], text: string): void {
-  drawer?.webContents.send('chat', { from, text, ts: Date.now() } satisfies ChatMessage)
+function chat(from: ChatMessage['from'], text: string, sources?: WebSource[]): void {
+  drawer?.webContents.send('chat', { from, text, ts: Date.now(), ...(sources?.length ? { sources } : {}) } satisfies ChatMessage)
+}
+
+/** Web search for any provider: Gemini + Google Search grounding, else Tavily (optional key), else Wikipedia. */
+async function searchWeb(query: string): Promise<{ ok: boolean; answer?: string; sources: WebSource[]; results?: string; engine: string; error?: string }> {
+  const key = settings.getSecret('gemini')
+  if (key) {
+    for (const model of GEMINI_FALLBACK) {
+      try {
+        let sources: WebSource[] = []
+        const answer = await geminiChat(
+          key,
+          model,
+          [{ role: 'user', content: `Today is ${new Date().toDateString()}. Search Google and answer factually and concisely, with numbers, units and dates: ${query}` }],
+          { search: true, temperature: 0.2, timeoutMs: 20_000, onSources: (s) => (sources = s) }
+        )
+        return { ok: true, answer, sources, engine: `google (${model})` }
+      } catch (e) {
+        console.warn('[search]', model, (e as Error).message)
+      }
+    }
+  }
+  const listed = (r: WebResult[]): string => r.map((x, i) => `${i + 1}. ${x.title} - ${x.snippet} (${x.uri})`).join('\n')
+  const tk = settings.getSecret('tavily')
+  if (tk) {
+    try {
+      const r = await tavilySearch(tk, query)
+      return { ok: true, answer: r.answer || undefined, results: listed(r.results), sources: r.results.map(({ title, uri }) => ({ title, uri })), engine: 'tavily' }
+    } catch (e) {
+      console.warn('[search] tavily', (e as Error).message)
+    }
+  }
+  try {
+    const r = await wikipediaSearch(query)
+    return {
+      ok: r.length > 0,
+      sources: r.map(({ title, uri }) => ({ title, uri })),
+      results: `(Wikipedia only: may be out of date for prices or news)\n${listed(r)}`,
+      engine: 'wikipedia',
+      ...(r.length ? {} : { error: 'no results' })
+    }
+  } catch (e) {
+    return { ok: false, sources: [], engine: 'none', error: (e as Error).message }
+  }
 }
 
 function loadView(win: BrowserWindow, view: string): void {
@@ -585,12 +631,29 @@ async function handleChat(text: string): Promise<void> {
     }))
     const related = memory.recall(text, 6).map((m) => `- [${m.category}] ${m.content}`)
     const sys = `${personaPrompt(settings.public(), memory.memoryPrompt())}${related.length ? `\n\nMOST RELEVANT TO THIS MESSAGE\n${related.join('\n')}` : ''}\n\nYou are in text chat right now. Answer helpfully; Markdown is fine. Keep it short unless asked for detail.\nStart every reply with one mood tag that fits how you feel answering, exactly like [mood:happy]. Allowed moods: ${CHAT_MOODS.join(', ')}.\nIf the user asks you to write, draft or create a document, reply with a short confirmation and then a line [doc:<short title>] on its own; the document is written for you.`
-    const raw = await brain([{ role: 'system', content: sys }, ...history], { temperature: 0.7, timeoutMs: 20_000 })
-    const { text: reply, mood, doc } = parseChatReply(raw)
+    const google = settings.data.textProvider === 'google'
+    let sources: WebSource[] = []
+    const searchNote = google
+      ? ''
+      : `\nToday is ${new Date().toDateString()}. If answering needs current or exact facts from the web (prices, news, weather, scores, latest versions or docs), reply with ONLY [search: <short web query>] and nothing else; you will get the results.`
+    const msgs: LlmMessage[] = [{ role: 'system', content: sys + searchNote }, ...history]
+    let raw = await brain(msgs, { temperature: 0.7, timeoutMs: 25_000, search: true, onSources: (s) => (sources = s) })
+    const q = google ? null : parseSearchTag(raw)
+    if (q) {
+      chat('system', `Searching the web: ${q}`)
+      const r = await searchWeb(q)
+      sources = r.sources
+      const found = r.ok ? (r.answer ? `Search answer (${r.engine}):\n${r.answer}` : `Search results:\n${r.results}`) : `Search failed: ${r.error}`
+      raw = await brain([{ role: 'system', content: sys }, ...history, { role: 'system', content: `${found}\n\nAnswer the user's last message using these results. Do not ask to search again.` }], {
+        temperature: 0.5,
+        timeoutMs: 25_000
+      })
+    }
+    const { text: reply, mood, doc } = parseChatReply(raw.replace(/^\s*(\[mood:[^\]]*\]\s*)?\[search:[^\]]*\]\s*/i, '$1'))
     if (mood) pet?.webContents.send('trigger', `mood:${mood}`)
     if (doc) void tools.run('generate_document', { request: `${doc}. The user's request: ${text}`, filename: `${doc}.md` })
     memory.addTurn(sessionId, 'luna', reply)
-    chat('luna', reply)
+    chat('luna', reply, sources)
     const spoken = reply.replace(/```[\s\S]*?```/g, ' (code in the chat) ').replace(/[#*_`>]/g, '')
     if (!settings.data.muted && spoken.length < 400) pet?.webContents.send('say', spoken)
   } catch (e) {
@@ -752,10 +815,19 @@ function wireIpc(): void {
       models: liveModelChain(settings.data.liveModel),
       voice: settings.data.voice,
       systemInstruction: personaPrompt(settings.public(), memory.memoryPrompt(3000), greetings),
-      tools: [{ functionDeclarations: decls }],
+      // built-in Google Search grounding: Live searches by itself for anything current
+      tools: [{ functionDeclarations: decls }, { googleSearch: {} }],
       alexaMaxTurns: settings.data.alexaMaxTurns,
       bridge: settings.data.alexaBridge
     }
+  })
+  ipcMain.on('chat:sources', (_e, sources: WebSource[], queries: string[]) => {
+    const list = (Array.isArray(sources) ? sources : []).filter((s) => /^https?:\/\//.test(String(s?.uri))).slice(0, 6)
+    const q = (Array.isArray(queries) ? queries : []).map(String).slice(0, 3)
+    if (list.length || q.length) chat('system', `Searched Google${q.length ? `: ${q.join(' / ')}` : ''}`, list)
+  })
+  ipcMain.on('link:open', (_e, url: string) => {
+    if (/^https:\/\//.test(String(url))) void shell.openExternal(String(url))
   })
   ipcMain.handle('tool:run', (_e, name: string, args: Record<string, unknown>) => tools.run(name, args ?? {}))
   ipcMain.on('conv:add', (_e, role: 'user' | 'luna', text: string) => {
@@ -852,6 +924,7 @@ if (!app.requestSingleInstanceLock()) {
       send('settings:updated')
       return { ok: true, applied: r.patch }
     }
+    tools.extra.search_web = async (a) => searchWeb(String(a.query ?? ''))
     tools.extra.recall_memory = async (a) => {
       const t = performance.now()
       const found = memory.recall(String(a.query ?? ''), 8)

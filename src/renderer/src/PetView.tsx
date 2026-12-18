@@ -4,6 +4,7 @@ import { BehaviorEngine } from '@pet/BehaviorEngine'
 import { LiveVoice } from './voice/LiveVoice'
 import { WakeWord } from './voice/WakeWord'
 import { HandTracker } from './vision/HandTracker'
+import { handCommand, type HandCommand } from '@shared/handCommands'
 import { ScreenRecorder } from './screen/Recorder'
 import type { LunaSettings, ScreenState, VoiceStatus } from '@shared/types'
 import { gifBucket, pickGif, type GifInfo, type GifMood, type PetVisual } from '@shared/gifs'
@@ -75,9 +76,12 @@ export function PetView(): React.JSX.Element {
     let gifDir: string | null = null
     const wake = new WakeWord()
     let hands: HandTracker | null = null
+    let handFired: HandCommand | null = null
+    let handModeNow: 'off' | 'studio' | 'pet' = 'off'
     const recorder = new ScreenRecorder()
 
     const voice = new LiveVoice({
+      sources: (s, q) => luna.addSources(s, q),
       state: (s) => {
         s.wake = wake.state
         s.wakeDetail = wake.detail
@@ -87,7 +91,18 @@ export function PetView(): React.JSX.Element {
         syncWake()
       },
       mood: (m, k) => b.setEmotion(m, k),
-      transcript: (from, text, final) => luna.transcript({ from, text, final }),
+      transcript: (from, text, final) => {
+        luna.transcript({ from, text, final })
+        // instant local path for "wait" / "resume" / "stop" while hands are tracked (the model may also call the tool)
+        if (from === 'user') {
+          const c = handCommand(text)
+          if (c && c !== handFired && (c === 'start' || handModeNow !== 'off')) {
+            handFired = c
+            luna.studio.handCommand(c)
+          }
+          if (final) handFired = null
+        }
+      },
       userSpeech: () => b.markInput(),
       error: (msg) => {
         console.warn('[voice]', msg)
@@ -214,6 +229,7 @@ export function PetView(): React.JSX.Element {
       luna.screen.onRecStart((o) => void recorder.start(o)),
       luna.screen.onRecStop(() => recorder.stop()),
       luna.studio.onHandMode((mode) => {
+        handModeNow = mode
         if (mode === 'pet' && !hands) {
           hands = new HandTracker('pet')
           hands.onEvents = (events) => {

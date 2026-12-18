@@ -149,21 +149,28 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
     parameters: obj({ enabled: bool('true to turn on'), mode: str('where hands are used', ['studio', 'pet']) }, ['enabled'])
   },
   {
+    name: 'hand_tracking_control',
+    description:
+      'Control webcam hand tracking for the 3D Studio. start = camera on + open Studio ("track my hands", "build a diagram"); pause = freeze the hand cursor, keep the diagram open ("wait", "hold on"); resume ("continue"); stop = turn the camera off and release it ("stop", "close camera").',
+    parameters: obj({ action: str('what to do', ['start', 'pause', 'resume', 'stop']) }, ['action'])
+  },
+  {
     name: 'add_diagram_node',
     description: 'Add a glowing 3D block to the Studio architecture diagram (opens the Studio if needed). Returns the node id.',
     parameters: obj(
       {
         label: str('short label, e.g. "Auth Service"'),
         type: str('block type', ['Service', 'Database', 'Cache', 'Queue', 'Client', 'AI Agent']),
-        color: str('optional CSS color, e.g. #ff8a3d')
+        color: str('optional CSS color, e.g. #ff8a3d'),
+        here: bool('true when the user says "here": place it where their hand cursor is')
       },
       ['label', 'type']
     )
   },
   {
     name: 'connect_diagram_nodes',
-    description: 'Draw an animated connection between two diagram nodes, by label or id.',
-    parameters: obj({ from: str('source node label or id'), to: str('target node label or id'), label: str('optional edge label') }, ['from', 'to'])
+    description: 'Draw an animated connection between two diagram nodes, by label or id. For "connect these two" leave from and to empty: the two nodes the user touched last are used.',
+    parameters: obj({ from: str('source node label or id'), to: str('target node label or id'), label: str('optional edge label') })
   },
   { name: 'remove_diagram_node', description: 'Remove a node (and its edges) by label or id.', parameters: obj({ node: str('label or id') }, ['node']) },
   { name: 'clear_diagram', description: 'Remove every node and edge from the Studio diagram.' },

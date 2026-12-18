@@ -221,6 +221,8 @@ const AUTO_TOOLS = new Set([
   'remember_fact',
   'recall_memory',
   'update_app_setting',
+  'search_web',
+  'hand_tracking_control',
   'start_alexa_bridge',
   'end_alexa_bridge',
   'confirm_action',

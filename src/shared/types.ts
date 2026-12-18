@@ -43,8 +43,8 @@ export interface LunaSettings {
   secretsSet: SecretName[]
 }
 
-export type SecretName = 'gemini' | 'router' | 'spotify' | 'groq' | 'openrouter' | 'openai' | 'custom' | 'elevenlabs'
-export const SECRET_NAMES: SecretName[] = ['gemini', 'router', 'spotify', 'groq', 'openrouter', 'openai', 'custom', 'elevenlabs']
+export type SecretName = 'gemini' | 'router' | 'spotify' | 'groq' | 'openrouter' | 'openai' | 'custom' | 'elevenlabs' | 'tavily'
+export const SECRET_NAMES: SecretName[] = ['gemini', 'router', 'spotify', 'groq', 'openrouter', 'openai', 'custom', 'elevenlabs', 'tavily']
 
 export interface SystemPulse {
   cpu: number
@@ -57,10 +57,16 @@ export interface CursorInfo {
   size: number
 }
 
+export interface WebSource {
+  title: string
+  uri: string
+}
+
 export interface ChatMessage {
   from: 'user' | 'luna' | 'system'
   text: string
   ts: number
+  sources?: WebSource[]
 }
 
 export interface MemoryItem {
@@ -155,6 +161,8 @@ export interface LunaApi {
   onSettingsUpdated(cb: () => void): () => void
   tts(text: string): Promise<{ ok: boolean; pcm?: string; error?: string }>
   listVoices(): Promise<string[]>
+  openLink(url: string): void
+  addSources(sources: WebSource[], queries: string[]): void
   onCursor(cb: (c: CursorInfo) => void): () => void
   onPulse(cb: (p: SystemPulse) => void): () => void
   onKill(cb: () => void): () => void
@@ -240,6 +248,11 @@ export interface StudioApi {
   exportDiagram(format: 'png' | 'json' | 'mermaid'): Promise<ToolResult>
   onHandMode(cb: (mode: 'studio' | 'pet' | 'off') => void): () => void
   setHandMode(mode: 'studio' | 'pet' | 'off'): void
+  onHandPaused(cb: (paused: boolean) => void): () => void
+  setHandPaused(paused: boolean): void
+  handCommand(cmd: import('./handCommands').HandCommand): void
+  /** hand cursor position on the diagram plane and the nodes touched last, for "add a node here" / "connect these two" */
+  reportFocus(point: { x: number; y: number; z: number } | null, touched: string[]): void
   closeStudio(): void
 }
 

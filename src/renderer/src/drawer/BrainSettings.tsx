@@ -281,6 +281,17 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
         </div>
       </Card>
 
+      <Card>
+        <div className="mb-1 flex items-center justify-between">
+          <div className="text-sm font-medium">Live web search</div>
+          <div className="text-[10px] text-zinc-500">{s.textProvider === 'google' ? 'Google Search built in' : 'Used by other providers'}</div>
+        </div>
+        <div className="mb-2 text-[11px] leading-snug text-zinc-500">
+          Voice and Gemini chat search Google by themselves. Other providers search through Gemini when a Gemini key is set, then Tavily (optional free key), then Wikipedia.
+        </div>
+        <SecretInput name="tavily" has={has('tavily')} hint="Optional: tavily.com > API keys (free tier)" />
+      </Card>
+
       <Toggle
         label="Thinking hum"
         hint="A soft, warm hum while Luna waits on a tool or a slow answer (fades out the moment she speaks)"

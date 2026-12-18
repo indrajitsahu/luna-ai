@@ -5,6 +5,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { ensureWorkspace, type ToolHost } from './tools'
 import type { Diagram, DiagramNode, NodeType } from '../shared/types'
+import type { HandCommand } from '../shared/handCommands'
 
 export const NODE_COLORS: Record<NodeType, string> = {
   Service: '#5ae8ff',
@@ -73,7 +74,7 @@ export function nextPosition(i: number): { x: number; y: number; z: number } {
   return { x: ((i % cols) - (cols - 1) / 2) * 2.8, y: 2 - Math.floor(i / cols) * 2.4, z: 0 }
 }
 
-export function initStudio(deps: StudioDeps): { handMode: () => HandMode; setHandMode: (m: HandMode) => void } {
+export function initStudio(deps: StudioDeps): { handMode: () => HandMode; setHandMode: (m: HandMode) => void; handCommand: (c: HandCommand) => { ok: boolean } & Record<string, unknown> } {
   const file = path.join(app.getPath('userData'), 'luna-diagram.json')
   let diagram: Diagram = { nodes: [], edges: [] }
   try {
@@ -83,6 +84,8 @@ export function initStudio(deps: StudioDeps): { handMode: () => HandMode; setHan
   }
   let win: BrowserWindow | null = null
   let handMode: HandMode = 'off'
+  let handPaused = false
+  let focus: { point: { x: number; y: number; z: number } | null; touched: string[]; at: number } = { point: null, touched: [], at: 0 }
 
   const changed = (): void => {
     try {
@@ -93,9 +96,29 @@ export function initStudio(deps: StudioDeps): { handMode: () => HandMode; setHan
     win?.webContents.send('studio:diagram', diagram)
   }
 
+  const setHandPaused = (p: boolean): void => {
+    handPaused = p
+    deps.send('studio:hand-paused', p)
+  }
+
   const setHandMode = (m: HandMode): void => {
     handMode = m
+    if (m === 'off' && handPaused) setHandPaused(false)
     deps.send('studio:hand-mode', m)
+  }
+
+  const handCommand = (c: HandCommand): { ok: boolean } & Record<string, unknown> => {
+    if (c === 'start') {
+      open()
+      setHandPaused(false)
+      if (handMode !== 'studio') setHandMode('studio')
+      return { ok: true, state: 'tracking', note: 'Camera on, processed locally. Say "wait" to freeze, "stop" to turn the camera off.' }
+    }
+    if (handMode === 'off') return { ok: true, state: 'off', note: 'Hand tracking is already off.' }
+    if (c === 'pause') setHandPaused(true)
+    else if (c === 'resume') setHandPaused(false)
+    else setHandMode('off')
+    return { ok: true, state: c === 'stop' ? 'off (camera released)' : c === 'pause' ? 'paused (diagram stays open)' : 'tracking' }
   }
 
   function open(): BrowserWindow {
@@ -125,14 +148,14 @@ export function initStudio(deps: StudioDeps): { handMode: () => HandMode; setHan
     return win
   }
 
-  const addNode = (label: string, type: string, color?: string): DiagramNode => {
+  const addNode = (label: string, type: string, color?: string, at?: { x: number; y: number; z: number } | null): DiagramNode => {
     const t = TYPES.find((x) => x.toLowerCase() === type.toLowerCase()) ?? 'Service'
     const node: DiagramNode = {
       id: randomUUID().slice(0, 6),
       label: label.trim().slice(0, 40) || t,
       type: t,
       color: /^#[0-9a-f]{3,8}$|^[a-z]+$/i.test(color ?? '') ? color! : NODE_COLORS[t],
-      ...nextPosition(diagram.nodes.length)
+      ...(at ?? nextPosition(diagram.nodes.length))
     }
     diagram.nodes.push(node)
     changed()
@@ -195,14 +218,25 @@ export function initStudio(deps: StudioDeps): { handMode: () => HandMode; setHan
       note: on ? 'Camera is on and processed locally. Say "stop hand tracking" or press Esc twice to turn it off.' : 'Camera off.'
     }
   }
+  t.hand_tracking_control = async (a) => {
+    const c = String(a.action ?? '') as HandCommand
+    return ['start', 'pause', 'resume', 'stop'].includes(c) ? handCommand(c) : { ok: false, error: 'action must be start, pause, resume or stop' }
+  }
   t.add_diagram_node = async (a) => {
     open()
-    const n = addNode(String(a.label ?? ''), String(a.type ?? 'Service'), a.color ? String(a.color) : undefined)
-    return { ok: true, id: n.id, label: n.label, total_nodes: diagram.nodes.length }
+    // "here" = where the hand cursor was in the last few seconds
+    const here = a.here === true && focus.point && Date.now() - focus.at < 8000 ? focus.point : null
+    const n = addNode(String(a.label ?? ''), String(a.type ?? 'Service'), a.color ? String(a.color) : undefined, here)
+    return { ok: true, id: n.id, label: n.label, placed: here ? 'at your hand' : 'next free slot', total_nodes: diagram.nodes.length }
   }
   t.connect_diagram_nodes = async (a) => {
     open()
-    return connect(String(a.from ?? ''), String(a.to ?? ''), a.label ? String(a.label) : undefined)
+    // "connect these two" = the two nodes the user touched last (pinch, peace sign or click)
+    const [p, q] = focus.touched.slice(-2)
+    const from = String(a.from ?? '') || p || ''
+    const to = String(a.to ?? '') || q || ''
+    if (!from || !to) return { ok: false, error: 'Point at or pinch two nodes first, or name them.' }
+    return connect(from, to, a.label ? String(a.label) : undefined)
   }
   t.remove_diagram_node = async (a) => ({ ok: removeNode(String(a.node ?? '')) })
   t.clear_diagram = async () => {
@@ -228,6 +262,15 @@ export function initStudio(deps: StudioDeps): { handMode: () => HandMode; setHan
   ipcMain.on('studio:remove', (_e, id: string) => removeNode(String(id)))
   ipcMain.handle('studio:export', (_e, format: string) => exportDiagram(String(format)))
   ipcMain.handle('studio:hand-mode:get', () => handMode)
+  ipcMain.handle('studio:hand-paused:get', () => handPaused)
+  ipcMain.on('studio:hand-paused:set', (_e, p: boolean) => handMode !== 'off' && setHandPaused(!!p))
+  ipcMain.on('studio:hand-command', (_e, c: HandCommand) => {
+    if (['start', 'pause', 'resume', 'stop'].includes(c)) handCommand(c)
+  })
+  ipcMain.on('studio:focus', (_e, point: { x: number; y: number; z: number } | null, touched: string[]) => {
+    const ok = point && [point.x, point.y, point.z].every(Number.isFinite)
+    focus = { point: ok ? { x: point.x, y: point.y, z: point.z } : focus.point, touched: (Array.isArray(touched) ? touched : []).map(String).slice(-4), at: ok ? Date.now() : focus.at }
+  })
   ipcMain.on('studio:hand-mode:set', (_e, m: HandMode) => {
     if (m === 'studio') open()
     setHandMode(['off', 'studio', 'pet'].includes(m) ? m : 'off')
@@ -235,5 +278,5 @@ export function initStudio(deps: StudioDeps): { handMode: () => HandMode; setHan
   ipcMain.on('studio:close', () => win?.close())
 
   deps.onKill(() => setHandMode('off'))
-  return { handMode: () => handMode, setHandMode }
+  return { handMode: () => handMode, setHandMode, handCommand }
 }

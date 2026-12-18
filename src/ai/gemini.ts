@@ -57,6 +57,7 @@ export async function geminiChat(
     }
   }
   if (system) body.systemInstruction = { parts: [{ text: system }] }
+  if (opts.search) body.tools = [{ google_search: {} }]
   const timeout = opts.timeoutMs ?? 90_000
   let res: Response
   try {
@@ -73,7 +74,11 @@ export async function geminiChat(
   }
   const data = (await res.json().catch(() => ({}))) as {
     error?: { message?: string }
-    candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] }; finishReason?: string }[]
+    candidates?: {
+      content?: { parts?: { text?: string; thought?: boolean }[] }
+      finishReason?: string
+      groundingMetadata?: { groundingChunks?: { web?: { uri?: string; title?: string } }[]; webSearchQueries?: string[] }
+    }[]
   }
   if (!res.ok) throw new GeminiError(`Gemini ${res.status}: ${data.error?.message ?? res.statusText}`, res.status)
   const text = (data.candidates?.[0]?.content?.parts ?? [])
@@ -81,6 +86,14 @@ export async function geminiChat(
     .map((p) => p.text ?? '')
     .join('')
   if (!text) throw new GeminiError(`Gemini returned no text (${data.candidates?.[0]?.finishReason ?? 'empty'})`)
+  const chunks = data.candidates?.[0]?.groundingMetadata?.groundingChunks ?? []
+  if (opts.onSources && chunks.length) {
+    const seen = new Set<string>()
+    const sources = chunks
+      .map((c) => ({ title: c.web?.title ?? '', uri: c.web?.uri ?? '' }))
+      .filter((s) => s.uri && !seen.has(s.title || s.uri) && seen.add(s.title || s.uri))
+    if (sources.length) opts.onSources(sources.slice(0, 6))
+  }
   return text
 }
 

@@ -196,7 +196,7 @@ function Chat(): React.JSX.Element {
     window.luna.sendChat(text)
   }
 
-  const bubble = (m: { from: string; text: string }, key: string, faded = false): React.JSX.Element => (
+  const bubble = (m: { from: string; text: string; sources?: ChatMessage['sources'] }, key: string, faded = false): React.JSX.Element => (
     <div key={key} className={`flex ${m.from === 'user' ? 'justify-end' : m.from === 'system' ? 'justify-center' : 'justify-start'}`}>
       <div
         className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3 py-2 text-sm leading-snug ${faded ? 'opacity-60' : ''} ${
@@ -208,6 +208,20 @@ function Chat(): React.JSX.Element {
         }`}
       >
         {m.text}
+        {!!m.sources?.length && (
+          <div className="mt-1.5 flex flex-wrap gap-1 whitespace-normal">
+            {m.sources.map((s, i) => (
+              <button
+                key={i}
+                onClick={() => window.luna.openLink(s.uri)}
+                title={s.uri}
+                className="max-w-[160px] truncate rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-zinc-400 hover:border-luna/40 hover:text-luna"
+              >
+                {i + 1}. {s.title || new URL(s.uri).hostname}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   )

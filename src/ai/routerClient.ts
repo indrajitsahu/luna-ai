@@ -19,6 +19,9 @@ export interface ChatOptions {
   json?: boolean
   signal?: AbortSignal
   timeoutMs?: number
+  /** Gemini only: ground the answer with Google Search */
+  search?: boolean
+  onSources?: (sources: { title: string; uri: string }[]) => void
 }
 
 export class RouterError extends Error {

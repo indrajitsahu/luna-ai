@@ -191,12 +191,36 @@ export function Studio(): React.JSX.Element {
   selectedRef.current = selected
   const drag = useRef<{ kind: 'node' | 'orbit'; id?: string; x: number; y: number } | null>(null)
   const handGrab = useRef<Record<number, string | null>>({})
+  const [paused, setPaused] = useState(false)
+  const pausedRef = useRef(false)
+  const touched = useRef<string[]>([])
+  const lastFocus = useRef(0)
+  const touch = (id: string | null): void => {
+    if (!id) return
+    touched.current = [...touched.current.filter((k) => k !== id), id].slice(-4)
+    window.luna.studio.reportFocus(null, touched.current)
+  }
   const previewRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const s = window.luna.studio
     void s.getDiagram().then(setDiagram)
-    const offs = [s.onDiagram(setDiagram), s.onHandMode(setHandMode), window.luna.onKill(() => setHandMode('off'))]
+    const offs = [
+      s.onHandPaused((p) => {
+        pausedRef.current = p
+        setPaused(p)
+        if (p) {
+          // drop anything held so nothing keeps moving while frozen
+          for (const h of Object.keys(handGrab.current)) {
+            const id = handGrab.current[+h]
+            if (id) commit(id)
+            handGrab.current[+h] = null
+          }
+          setGrabbed(null)
+        }
+      }),
+      s.onDiagram(setDiagram),
+      s.onHandMode(setHandMode), window.luna.onKill(() => setHandMode('off'))]
     return () => offs.forEach((o) => o())
   }, [])
 
@@ -223,6 +247,7 @@ export function Studio(): React.JSX.Element {
     const tracker = new HandTracker('studio')
     setHandState('starting')
     tracker.onEvents = (events) => {
+      if (pausedRef.current) return // "wait": camera stays warm, input is frozen
       const api = apiRef.current
       const cur: HandCursor[] = []
       for (const e of events) {
@@ -231,6 +256,7 @@ export function Studio(): React.JSX.Element {
           const id = api.pick(e.x, e.y)
           handGrab.current[e.hand] = id
           setGrabbed(id)
+          touch(id)
         } else if (e.type === 'pinch-move' && api) {
           const id = handGrab.current[e.hand]
           const n = id && diagramRef.current.nodes.find((k) => k.id === id)
@@ -248,9 +274,20 @@ export function Studio(): React.JSX.Element {
         } else if (e.type === 'orbit') {
           cam.current.az -= e.dx * 5
           cam.current.el = Math.min(1.3, Math.max(-1.3, cam.current.el + e.dy * 4))
-        } else if (e.type === 'peace' && api) peaceOn(api.pick(e.x, e.y))
+        } else if (e.type === 'peace' && api) {
+          const id = api.pick(e.x, e.y)
+          touch(id)
+          peaceOn(id)
+        }
       }
       setCursors(cur.filter(Boolean))
+      const c0 = cur.find(Boolean)
+      const now = performance.now()
+      if (c0 && api && now - lastFocus.current > 250) {
+        lastFocus.current = now
+        const p = api.planePoint(c0.x, c0.y, 0)
+        if (p) window.luna.studio.reportFocus({ x: p.x, y: p.y, z: 0 }, touched.current)
+      }
     }
     tracker
       .start()
@@ -285,6 +322,7 @@ export function Studio(): React.JSX.Element {
   const onDown = (e: React.PointerEvent): void => {
     const { nx, ny } = norm(e)
     const id = apiRef.current?.pick(nx, ny) ?? null
+    touch(id)
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
     if (id && e.shiftKey) {
       peaceOn(id)
@@ -377,6 +415,11 @@ export function Studio(): React.JSX.Element {
           >
             {handMode === 'studio' ? (handState === 'starting' ? 'Starting camera...' : 'Hands: ON') : 'Hands: off'}
           </button>
+          {handMode === 'studio' && (
+            <button className={`${btn} ${paused ? 'border-amber-400/60 text-amber-300' : ''}`} onClick={() => window.luna.studio.setHandPaused(!paused)}>
+              {paused ? 'Resume' : 'Pause'}
+            </button>
+          )}
           <button className={btn} onClick={() => void doExport('png')}>
             PNG
           </button>

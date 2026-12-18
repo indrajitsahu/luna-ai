@@ -14,6 +14,7 @@ interface LiveServerMessage {
     modelTurn?: { parts?: { inlineData?: { data?: string; mimeType?: string }; text?: string }[] }
     inputTranscription?: { text?: string }
     outputTranscription?: { text?: string }
+    groundingMetadata?: { groundingChunks?: { web?: { uri?: string; title?: string } }[]; webSearchQueries?: string[] }
   }
   toolCall?: { functionCalls?: { id?: string; name?: string; args?: Record<string, unknown> }[] }
   goAway?: object
@@ -30,6 +31,8 @@ export interface LiveVoiceEvents {
   transcript(from: 'user' | 'luna', text: string, final: boolean): void
   userSpeech(): void
   error(msg: string): void
+  /** Google Search grounding was used for this answer */
+  sources?(list: { title: string; uri: string }[], queries: string[]): void
 }
 
 export class LiveVoice {
@@ -41,6 +44,8 @@ export class LiveVoice {
   readonly hum = new ThinkingHum()
   /** the user said something (or a tool is running) and Luna has not started answering yet */
   private awaiting = false
+  /** Google Search grounding collected over the current turn, reported once at its end */
+  private grounding = { sources: new Map<string, { title: string; uri: string }>(), queries: new Set<string>() }
   /** extra tool handlers living in the renderer (diagram, vision...) */
   localTools: Record<string, (args: Record<string, unknown>) => Promise<Record<string, unknown>>> = {}
 
@@ -250,6 +255,9 @@ export class LiveVoice {
   private onMessage(m: LiveServerMessage): void {
     const sc = m.serverContent
     if (sc) {
+      const g = sc.groundingMetadata
+      for (const c of g?.groundingChunks ?? []) if (c.web?.uri) this.grounding.sources.set(c.web.title || c.web.uri, { title: c.web.title ?? '', uri: c.web.uri })
+      for (const q of g?.webSearchQueries ?? []) this.grounding.queries.add(q)
       if (sc.interrupted) {
         this.awaiting = false
         this.hum.end()
@@ -282,6 +290,10 @@ export class LiveVoice {
       if (sc.turnComplete) {
         this.awaiting = false
         this.hum.end()
+        if (this.grounding.sources.size || this.grounding.queries.size) {
+          this.ev.sources?.([...this.grounding.sources.values()], [...this.grounding.queries])
+          this.grounding = { sources: new Map(), queries: new Set() }
+        }
       }
       if (sc.turnComplete) {
         window.setTimeout(() => {

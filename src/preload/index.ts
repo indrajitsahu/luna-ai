@@ -33,6 +33,8 @@ const api: LunaApi = {
   onSettingsUpdated: (cb) => on('settings:updated', cb),
   tts: (text) => ipcRenderer.invoke('tts:speak', text),
   listVoices: () => ipcRenderer.invoke('voices:list'),
+  openLink: (url) => ipcRenderer.send('link:open', url),
+  addSources: (s, q) => ipcRenderer.send('chat:sources', s, q),
   onCursor: (cb) => on('cursor', cb),
   onPulse: (cb) => on('pulse', cb),
   onKill: (cb) => on('kill', cb),
@@ -95,6 +97,13 @@ const api: LunaApi = {
       return on('studio:hand-mode', cb)
     },
     setHandMode: (m) => ipcRenderer.send('studio:hand-mode:set', m),
+    onHandPaused: (cb) => {
+      void ipcRenderer.invoke('studio:hand-paused:get').then(cb)
+      return on('studio:hand-paused', cb)
+    },
+    setHandPaused: (p) => ipcRenderer.send('studio:hand-paused:set', p),
+    handCommand: (c) => ipcRenderer.send('studio:hand-command', c),
+    reportFocus: (p, t) => ipcRenderer.send('studio:focus', p, t),
     closeStudio: () => ipcRenderer.send('studio:close')
   },
   screen: {
