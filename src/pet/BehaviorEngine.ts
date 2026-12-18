@@ -540,13 +540,57 @@ export class BehaviorEngine {
   previewMood(name: string): void {
     if (!MOODS[name]) return
     this.endGesture()
-    this.running = { name: `mood:${name}`, gen: holdMood(this, name), wait: 0, priority: P_TEST }
+    this.running = { name: `mood:${name}`, gen: holdMood(this, name, 2600), wait: 0, priority: P_TEST }
+  }
+
+  /** Emotional tone from the voice brain (set_pet_mood). */
+  setEmotion(mood: string, intensity: number): void {
+    if (!MOODS[mood] || this.state === 'sleep' || this.state === 'dizzy') return
+    const k = clamp(intensity, 0, 1)
+    this.endGesture()
+    this.running = { name: `emotion:${mood}`, gen: holdMood(this, mood, 1800 + k * 3200), wait: 0, priority: P_POKE }
+    if (k < 0.55) return
+    const fx: Record<string, Parameters<FaceEngine['emit']>[0]> = {
+      happy: 'sparkle',
+      joy: 'sparkle',
+      excited: 'sparkle',
+      proud: 'sparkle',
+      love: 'heart',
+      shy: 'heart',
+      curious: 'question',
+      confused: 'question',
+      surprised: 'exclaim',
+      shocked: 'exclaim',
+      angry: 'vein',
+      fuming: 'puff',
+      annoyed: 'vein',
+      worried: 'sweat',
+      scared: 'sweat',
+      sheepish: 'sweat',
+      hum: 'note',
+      drowsy: 'zzz'
+    }
+    const kind = fx[mood]
+    if (kind) this.face.emit(kind, { count: kind === 'sparkle' ? 3 : 1 })
+    this.face.kick('squash', mood === 'excited' || mood === 'joy' ? -6 : 3)
+  }
+
+  /** Voice session open: hold focus (forward gaze, raised brows) until it ends. */
+  setListening(on: boolean): void {
+    if (this.state === 'sleep') return
+    if (on) {
+      if (this.state !== 'focus') this.play('focusSnap', P_TEST)
+      this.state = 'focus'
+      this.focusUntil = Number.POSITIVE_INFINITY
+    } else if (this.state === 'focus') {
+      this.focusUntil = this.t + 8
+    }
   }
 }
 
-function* holdMood(b: BehaviorEngine, name: string): Step {
+function* holdMood(b: BehaviorEngine, name: string, ms: number): Step {
   b.gestureMood = name
-  yield 2600
+  yield ms
 }
 
 // ---------- gestures ----------

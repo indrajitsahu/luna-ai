@@ -1,6 +1,9 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FaceEngine } from '@pet/FaceEngine'
 import { BehaviorEngine } from '@pet/BehaviorEngine'
+import { LiveVoice } from './voice/LiveVoice'
+import { WakeWord } from './voice/WakeWord'
+import type { LunaSettings, VoiceStatus } from '@shared/types'
 
 interface BatteryManagerLike {
   level: number
@@ -16,10 +19,21 @@ async function readBattery(): Promise<BatteryManagerLike | null> {
   }
 }
 
+export interface PetRuntime {
+  face: FaceEngine
+  behavior: BehaviorEngine
+  voice: LiveVoice
+}
+
+// later phases (vision, screen watch) hook into the live runtime here
+export const petRuntime: { current: PetRuntime | null; ready: ((r: PetRuntime) => void)[] } = { current: null, ready: [] }
+
 export function PetView(): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const behaviorRef = useRef<BehaviorEngine | null>(null)
+  const voiceRef = useRef<LiveVoice | null>(null)
   const down = useRef<{ x: number; y: number; dragging: boolean } | null>(null)
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('off')
 
   useEffect(() => {
     const luna = window.luna
@@ -29,28 +43,91 @@ export function PetView(): React.JSX.Element {
     behaviorRef.current = b
     b.onStatus = (s) => luna.sendStatus(s)
     face.start()
-
     window.speechSynthesis?.getVoices()
 
-    luna.getSettings().then((s) => {
+    let settings: LunaSettings | null = null
+    const wake = new WakeWord()
+
+    const voice = new LiveVoice({
+      state: (s) => {
+        s.wake = wake.state
+        luna.setVoiceState(s)
+        setVoiceStatus(s.status)
+        b.setListening(s.status === 'listening' || s.status === 'speaking' || s.status === 'connecting')
+        syncWake()
+      },
+      mood: (m, k) => b.setEmotion(m, k),
+      transcript: (from, text, final) => luna.transcript({ from, text, final }),
+      userSpeech: () => b.markInput(),
+      error: (msg) => {
+        console.warn('[voice]', msg)
+        b.setEmotion('confused', 0.7)
+      }
+    })
+    voiceRef.current = voice
+
+    const syncWake = (): void => {
+      const want = !!settings?.wakeWord && !settings.muted && voice.status === 'off'
+      if (want && wake.state !== 'ready' && wake.state !== 'loading' && wake.state !== 'missing-model') void wake.start()
+      if (!want && (wake.state === 'ready' || wake.state === 'loading')) wake.stop()
+    }
+    wake.onState = () => {
+      voice.wake = wake.state
+      voice.emitState()
+    }
+    wake.onWake = () => {
+      wake.stop()
+      b.wake()
+      b.setEmotion('curious', 0.8)
+      void voice.start('wake')
+    }
+
+    // lip-sync from the real playback amplitude
+    const ampTimer = window.setInterval(() => {
+      const lvl = voice.player.level()
+      if (lvl > 0.01) b.setAmplitude(lvl)
+    }, 33)
+
+    const applySettings = (s: LunaSettings): void => {
+      const wasMuted = settings?.muted
+      settings = s
       b.setRoaming(s.roaming)
       b.setMuted(s.muted)
-    })
+      if (s.muted && !wasMuted) {
+        voice.stop()
+        wake.stop()
+      }
+      if (voice.bridge.on !== s.alexaBridge && voice.live) voice.setBridge(s.alexaBridge)
+      syncWake()
+    }
+
+    luna.getSettings().then(applySettings)
 
     const offs = [
-      luna.onSettings((s) => {
-        b.setRoaming(s.roaming)
-        b.setMuted(s.muted)
-      }),
+      luna.onSettings(applySettings),
       luna.onCursor((c) => b.onCursor(c)),
       luna.onPulse(async (p) => b.onPulse(p, await readBattery())),
-      luna.onKill(() => b.kill()),
+      luna.onKill(() => {
+        voice.stop()
+        b.kill()
+        syncWake()
+      }),
       luna.onFocusMode((on) => b.setFocus(on)),
       luna.onWake(() => b.wake()),
       luna.onTrigger((a) => (a === 'sleep' ? luna.setSettings({ muted: !b.muted }) : b.trigger(a))),
       luna.onSay((t) => {
         b.markInput()
-        b.speak(t)
+        if (!voice.live) b.speak(t)
+      }),
+      luna.onVoiceCommand((cmd) => {
+        if (settings?.muted && cmd.type !== 'stop') {
+          b.play('mumble', 3)
+          return
+        }
+        if (cmd.type === 'start') void voice.start('hotkey')
+        else if (cmd.type === 'stop') voice.stop()
+        else if (cmd.type === 'text' && cmd.text) void voice.start('text', cmd.text)
+        else if (cmd.type === 'bridge') voice.setBridge(!!cmd.on)
       }),
       luna.onDragX((x) => b.dragMove(x)),
       b.attachDeviceMotion()
@@ -59,11 +136,19 @@ export function PetView(): React.JSX.Element {
     const ro = new ResizeObserver(() => face.resize())
     ro.observe(canvas)
 
+    const rt = { face, behavior: b, voice }
+    petRuntime.current = rt
+    petRuntime.ready.forEach((f) => f(rt))
+
     return () => {
       offs.forEach((off) => off())
       ro.disconnect()
+      window.clearInterval(ampTimer)
+      voice.stop()
+      wake.stop()
       b.stopSpeech()
       face.stop()
+      petRuntime.current = null
     }
   }, [])
 
@@ -83,17 +168,11 @@ export function PetView(): React.JSX.Element {
         d.dragging = true
         b.dragStart()
       }
-      if (d.dragging) {
-        window.luna.dragMove()
-      }
+      if (d.dragging) window.luna.dragMove()
       return
     }
     const r = e.currentTarget.getBoundingClientRect()
-    b.hoverMove(
-      (e.clientX - r.left) / r.width,
-      (e.clientY - r.top) / r.height,
-      Math.hypot(e.movementX, e.movementY) / r.width
-    )
+    b.hoverMove((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, Math.hypot(e.movementX, e.movementY) / r.width)
   }
 
   const onPointerUp = (): void => {
@@ -103,14 +182,24 @@ export function PetView(): React.JSX.Element {
     if (!d) return
     window.luna.dragEnd()
     if (!b) return
-    if (d.dragging) {
-      b.dragEnd()
-    } else b.poke()
+    if (d.dragging) b.dragEnd()
+    else b.poke()
   }
 
   const onWheel = (e: React.WheelEvent): void => {
     if (e.ctrlKey) window.luna.resizeBy(e.deltaY < 0 ? 20 : -20)
   }
+
+  const talk = (): void => {
+    const v = voiceRef.current
+    if (!v) return
+    if (v.live || v.status === 'connecting') v.stop()
+    else void v.start('click')
+  }
+
+  const live = voiceStatus === 'listening' || voiceStatus === 'speaking'
+  const btn =
+    'absolute grid h-7 w-7 place-items-center rounded-full border border-white/15 bg-black/70 text-white/70 transition-opacity duration-200 hover:text-luna'
 
   return (
     <div className="group relative h-full w-full">
@@ -124,15 +213,29 @@ export function PetView(): React.JSX.Element {
         onWheel={onWheel}
       />
       <button
-        title="Open workspace (Alt+Space)"
+        title="Open workspace"
         onPointerDown={(e) => e.stopPropagation()}
         onClick={() => window.luna.toggleDrawer()}
-        className="absolute right-[9%] top-[9%] grid h-7 w-7 place-items-center rounded-full border border-white/15 bg-black/70 text-white/70 opacity-0 transition-opacity duration-200 hover:text-luna group-hover:opacity-100"
+        className={`${btn} right-[9%] top-[9%] opacity-0 group-hover:opacity-100`}
       >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
           <path d="M4 6h16M4 12h16M4 18h10" strokeLinecap="round" />
         </svg>
       </button>
+      <button
+        title={live ? 'Stop talking' : 'Click to talk (Alt+Space)'}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={talk}
+        className={`${btn} left-[9%] top-[9%] ${live || voiceStatus === 'connecting' ? 'border-luna/60 text-luna opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+      >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+          <rect x="9" y="3" width="6" height="11" rx="3" />
+          <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+        </svg>
+      </button>
+      {live && (
+        <div className="pointer-events-none absolute bottom-[7%] left-1/2 h-1.5 w-1.5 -translate-x-1/2 animate-pulse rounded-full bg-luna shadow-[0_0_8px_#5ae8ff]" />
+      )}
     </div>
   )
 }

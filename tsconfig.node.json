@@ -9,5 +9,5 @@
     "esModuleInterop": true,
     "types": ["node"]
   },
-  "include": ["electron.vite.config.ts", "src/main/**/*", "src/preload/**/*", "src/shared/**/*"]
+  "include": ["electron.vite.config.ts", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "src/tools/**/*", "src/ai/**/*", "src/memory/**/*", "src/pet/expressions.ts", "src/screen/**/*", "src/agent/winInput.ts", "src/agent/planner.ts", "tests/**/*"]
 }

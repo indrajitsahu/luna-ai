@@ -5,70 +5,69 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  net,
   powerMonitor,
+  protocol,
   screen,
+  session,
   Tray,
   type Rectangle
 } from 'electron'
 import { join } from 'node:path'
 import fs from 'node:fs'
 import os from 'node:os'
-import type { LunaSettings, SystemPulse } from '../shared/types'
+import { pathToFileURL } from 'node:url'
+import { settings } from './settings'
+import { ToolHost } from './tools'
+import { MemoryStore, today } from '../memory/store'
+import { runHygiene } from '../memory/hygiene'
+import { routerChat, routerModels, type RouterConfig } from '../ai/routerClient'
+import { personaPrompt } from '../ai/prompts'
+import { TOOL_DECLARATIONS } from '../tools/definitions'
+import type { ChatMessage, LunaSettings, SecretName, SystemPulse, VoiceState } from '../shared/types'
 
-const DRAWER_W = 420
-const DRAWER_H = 640
-const MIN_SIZE = 160
-const MAX_SIZE = 520
+const DRAWER_W = 440
+const DRAWER_H = 680
+const VOSK_MODEL = 'vosk-model-small-en-us-0.15.tar.gz'
+const VOSK_URL = `https://ccoreilly.github.io/vosk-browser/models/${VOSK_MODEL}`
 
-interface Stored extends LunaSettings {
-  x?: number
-  y?: number
-}
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'luna-model', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
+])
 
-const storePath = (): string => join(app.getPath('userData'), 'luna-settings.json')
-
-function loadStore(): Stored {
-  const def: Stored = { muted: false, roaming: true, size: 280 }
-  try {
-    return { ...def, ...JSON.parse(fs.readFileSync(storePath(), 'utf8')) }
-  } catch {
-    return def
-  }
-}
-
-let store: Stored
 let pet: BrowserWindow | null = null
 let drawer: BrowserWindow | null = null
 let tray: Tray | null = null
 let quitting = false
+let memory: MemoryStore
+let tools: ToolHost
+let voiceState: VoiceState = { status: 'off', bridge: false, interview: false, wake: 'off' }
+const sessionId = `s${Date.now()}`
 
-function saveStore(): void {
-  if (pet && !pet.isDestroyed()) {
-    const b = pet.getBounds()
-    store.x = b.x
-    store.y = b.y
-  }
-  try {
-    fs.writeFileSync(storePath(), JSON.stringify(store))
-  } catch {
-    // non-fatal
-  }
-}
+// ---------- shared helpers ----------
 
-function settings(): LunaSettings {
-  return { muted: store.muted, roaming: store.roaming, size: store.size }
-}
+export const windows = (): BrowserWindow[] =>
+  [pet, drawer, ...extraWindows].filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
+const extraWindows: (BrowserWindow | null)[] = []
 
 function send(channel: string, ...args: unknown[]): void {
-  for (const w of [pet, drawer]) if (w && !w.isDestroyed()) w.webContents.send(channel, ...args)
+  for (const w of windows()) w.webContents.send(channel, ...args)
 }
 
 function broadcastSettings(): void {
-  send('settings', settings())
+  send('settings', settings.public())
   buildTrayMenu()
 }
 
-function loadView(win: BrowserWindow, view: 'pet' | 'drawer'): void {
+function routerCfg(): RouterConfig {
+  return { baseURL: settings.data.routerBaseUrl, apiKey: settings.getSecret('router'), model: settings.data.routerModel }
+}
+
+function chat(from: ChatMessage['from'], text: string): void {
+  drawer?.webContents.send('chat', { from, text, ts: Date.now() } satisfies ChatMessage)
+}
+
+function loadView(win: BrowserWindow, view: string): void {
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (!app.isPackaged) {
     win.webContents.on('console-message', (e) => {
@@ -80,7 +79,7 @@ function loadView(win: BrowserWindow, view: 'pet' | 'drawer'): void {
   else win.loadFile(join(__dirname, '../renderer/index.html'), { query: { view } })
 }
 
-const webPreferences = {
+export const webPreferences = {
   preload: join(__dirname, '../preload/index.js'),
   sandbox: true,
   contextIsolation: true,
@@ -108,19 +107,26 @@ function defaultPetBounds(size: number): Rectangle {
 }
 
 function setPetBounds(b: Rectangle): void {
-  // setBounds with explicit size avoids DPI drift that setPosition can cause on Windows
-  pet?.setBounds({ x: Math.round(b.x), y: Math.round(b.y), width: store.size, height: store.size })
+  const size = settings.data.size
+  pet?.setBounds({ x: Math.round(b.x), y: Math.round(b.y), width: size, height: size })
   if (drawer?.isVisible()) positionDrawer()
+}
+
+function savePosition(): void {
+  if (pet && !pet.isDestroyed()) {
+    const b = pet.getBounds()
+    settings.data.x = b.x
+    settings.data.y = b.y
+  }
+  settings.save()
 }
 
 // ---------- windows ----------
 
 function createPet(): void {
-  const size = store.size
-  let bounds: Rectangle =
-    store.x !== undefined && store.y !== undefined
-      ? { x: store.x, y: store.y, width: size, height: size }
-      : defaultPetBounds(size)
+  const size = settings.data.size
+  const { x, y } = settings.data
+  let bounds: Rectangle = x !== undefined && y !== undefined ? { x, y, width: size, height: size } : defaultPetBounds(size)
   bounds = clampInside(bounds)
 
   pet = new BrowserWindow({
@@ -155,8 +161,8 @@ function createDrawer(): void {
   drawer = new BrowserWindow({
     width: DRAWER_W,
     height: DRAWER_H,
-    minWidth: 340,
-    minHeight: 420,
+    minWidth: 360,
+    minHeight: 440,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -191,12 +197,14 @@ function positionDrawer(): void {
   drawer.setBounds({ x: Math.round(x), y: Math.round(y), width: d.width, height: d.height })
 }
 
-function showDrawer(): void {
+export function showDrawer(focus = true): void {
   if (!drawer) return
   if (pet && !pet.isVisible()) pet.showInactive()
   positionDrawer()
-  drawer.show()
-  drawer.focus()
+  if (focus) {
+    drawer.show()
+    drawer.focus()
+  } else drawer.showInactive()
   send('drawer-visible', true)
   send('focus-mode', true)
 }
@@ -213,30 +221,51 @@ function toggleDrawer(): void {
   else showDrawer()
 }
 
+// Alt+Space: talk. Opens the workspace and starts listening; again closes both.
+function hotkeyTalk(): void {
+  const live = voiceState.status === 'listening' || voiceState.status === 'speaking' || voiceState.status === 'connecting'
+  if (live || drawer?.isVisible()) {
+    pet?.webContents.send('voice:command', { type: 'stop' })
+    hideDrawer()
+  } else {
+    showDrawer()
+    if (!settings.data.muted) pet?.webContents.send('voice:command', { type: 'start' })
+  }
+}
+
 // ---------- kill switch (Esc Esc) ----------
 
 let lastEsc = 0
+const killHandlers: (() => void)[] = []
+export const onKill = (h: () => void): void => {
+  killHandlers.push(h)
+}
 
 function escPressed(): void {
   const now = Date.now()
   if (now - lastEsc < 450) {
     lastEsc = 0
+    tools?.clearPending()
+    for (const h of killHandlers) h()
     send('kill')
   } else lastEsc = now
 }
 
-function attachKillSwitch(win: BrowserWindow): void {
+export function attachKillSwitch(win: BrowserWindow): void {
   win.webContents.on('before-input-event', (_e, input) => {
     if (input.type === 'keyDown' && input.key === 'Escape' && !input.isAutoRepeat) escPressed()
   })
 }
 
-// While Luna is busy (speaking / running something) Esc is captured system-wide so
-// Esc Esc works from any app; otherwise it is released so normal Esc is untouched.
+// Esc is captured system-wide only while Luna is busy (speaking, agent, recording)
+const busySources = new Set<string>()
 let escGlobal = false
-function setBusy(busy: boolean): void {
-  if (busy && !escGlobal) escGlobal = globalShortcut.register('Escape', escPressed)
-  else if (!busy && escGlobal) {
+export function setBusy(source: string, busy: boolean): void {
+  if (busy) busySources.add(source)
+  else busySources.delete(source)
+  const want = busySources.size > 0
+  if (want && !escGlobal) escGlobal = globalShortcut.register('Escape', escPressed)
+  else if (!want && escGlobal) {
     globalShortcut.unregister('Escape')
     escGlobal = false
   }
@@ -267,29 +296,31 @@ function hop(dx: number, dy: number, ms: number): void {
     setPetBounds({ ...from, x, y })
     if (t >= 1) {
       stopHop()
-      saveStore()
+      savePosition()
     }
   }, 16)
 }
 
-function resizeBy(delta: number): void {
+function resizeTo(size: number): void {
   if (!pet) return
   const b = pet.getBounds()
-  const size = Math.round(Math.min(MAX_SIZE, Math.max(MIN_SIZE, store.size + delta)))
-  if (size === store.size) return
+  const s = Math.round(Math.min(520, Math.max(160, size)))
   const cx = b.x + b.width / 2
   const cy = b.y + b.height / 2
-  store.size = size
-  setPetBounds(clampInside({ x: cx - size / 2, y: cy - size / 2, width: size, height: size }))
-  saveStore()
-  broadcastSettings()
+  settings.data.size = s
+  setPetBounds(clampInside({ x: cx - s / 2, y: cy - s / 2, width: s, height: s }))
+  savePosition()
 }
 
 function resetPosition(): void {
   stopHop()
-  setPetBounds(defaultPetBounds(store.size))
+  setPetBounds(defaultPetBounds(settings.data.size))
   pet?.showInactive()
-  saveStore()
+  savePosition()
+}
+
+export function petWindow(): BrowserWindow | null {
+  return pet
 }
 
 // ---------- cursor + system pulse ----------
@@ -354,6 +385,17 @@ function trayIcon(): Electron.NativeImage {
   return nativeImage.createFromBitmap(buf, { width: n, height: n })
 }
 
+const trayExtras: Electron.MenuItemConstructorOptions[] = []
+export function addTrayItems(items: Electron.MenuItemConstructorOptions[]): void {
+  trayExtras.push(...items)
+  buildTrayMenu()
+}
+
+function setMuted(m: boolean): void {
+  settings.patch({ muted: m })
+  broadcastSettings()
+}
+
 function buildTrayMenu(): void {
   if (!tray) return
   tray.setContextMenu(
@@ -362,33 +404,23 @@ function buildTrayMenu(): void {
         label: 'Wake Luna',
         click: () => {
           pet?.showInactive()
-          store.muted = false
-          saveStore()
-          broadcastSettings()
+          setMuted(false)
           send('wake')
         }
       },
-      {
-        label: 'Mute / Sleep',
-        type: 'checkbox',
-        checked: store.muted,
-        click: (item) => {
-          store.muted = item.checked
-          saveStore()
-          broadcastSettings()
-        }
-      },
-      { label: 'Open Workspace', accelerator: hotkey ?? undefined, click: showDrawer },
+      { label: 'Talk (Alt+Space)', click: hotkeyTalk },
+      { label: 'Mute / Sleep (Alt+Shift+M)', type: 'checkbox', checked: settings.data.muted, click: (i) => setMuted(i.checked) },
+      { label: 'Open Workspace', click: () => showDrawer() },
       {
         label: 'Desktop Roaming',
         type: 'checkbox',
-        checked: store.roaming,
-        click: (item) => {
-          store.roaming = item.checked
-          saveStore()
+        checked: settings.data.roaming,
+        click: (i) => {
+          settings.patch({ roaming: i.checked })
           broadcastSettings()
         }
       },
+      ...trayExtras,
       { label: 'Reset Position', click: resetPosition },
       { type: 'separator' },
       {
@@ -402,30 +434,116 @@ function buildTrayMenu(): void {
   )
 }
 
-// ---------- app ----------
+// ---------- memory hygiene ----------
 
-let hotkey: string | null = null
+let hygieneTimer: NodeJS.Timeout | null = null
+let hygieneRunning = false
 
-function registerHotkey(): void {
-  for (const key of ['Alt+Space', 'Alt+Shift+Space']) {
-    if (globalShortcut.register(key, toggleDrawer)) {
-      hotkey = key
-      if (key !== 'Alt+Space') console.log(`[luna] Alt+Space unavailable, using ${key}`)
-      return
-    }
-  }
-  console.log('[luna] no global hotkey could be registered')
+function scheduleHygiene(): void {
+  if (hygieneTimer) clearTimeout(hygieneTimer)
+  hygieneTimer = setTimeout(() => void hygiene(), 90_000)
 }
 
+async function hygiene(): Promise<{ ok: boolean; processed?: number; error?: string }> {
+  if (hygieneRunning) return { ok: false, error: 'already running' }
+  const cfg = routerCfg()
+  if (!cfg.apiKey) return { ok: false, error: 'router API key not set' }
+  hygieneRunning = true
+  try {
+    const n = await runHygiene(memory, cfg, today())
+    if (n) drawer?.webContents.send('memories-changed')
+    return { ok: true, processed: n }
+  } catch (e) {
+    console.log('[luna] memory hygiene failed:', (e as Error).message)
+    return { ok: false, error: (e as Error).message }
+  } finally {
+    hygieneRunning = false
+  }
+}
+
+// ---------- text chat fallback via router ----------
+
+async function handleChat(text: string): Promise<void> {
+  const live = voiceState.status === 'listening' || voiceState.status === 'speaking'
+  if (live) {
+    pet?.webContents.send('voice:command', { type: 'text', text })
+    return
+  }
+  memory.addTurn(sessionId, 'user', text)
+  scheduleHygiene()
+  const cfg = routerCfg()
+  if (!cfg.apiKey) {
+    const msg = 'Add your FreeLLMAPI key (or a Gemini key for voice) in Settings and I can answer properly!'
+    chat('luna', msg)
+    pet?.webContents.send('say', msg)
+    return
+  }
+  pet?.webContents.send('trigger', 'gesture:think')
+  try {
+    const history = memory.recentTurns(16).map((t) => ({
+      role: t.role === 'user' ? ('user' as const) : ('assistant' as const),
+      content: t.text
+    }))
+    const sys = `${personaPrompt(settings.public(), memory.memoryPrompt())}\n\nYou are in text chat right now (no tools available). Answer helpfully; Markdown is fine. Keep it short unless asked for detail.`
+    const reply = await routerChat(cfg, [{ role: 'system', content: sys }, ...history], { temperature: 0.7 })
+    memory.addTurn(sessionId, 'luna', reply)
+    chat('luna', reply)
+    const spoken = reply.replace(/```[\s\S]*?```/g, ' (code in the chat) ').replace(/[#*_`>]/g, '')
+    if (!settings.data.muted && spoken.length < 400) pet?.webContents.send('say', spoken)
+  } catch (e) {
+    chat('system', `Router error: ${(e as Error).message}`)
+  }
+}
+
+// ---------- wake-word model ----------
+
+const modelDir = (): string => join(app.getPath('userData'), 'models')
+
+async function downloadWakeModel(): Promise<{ ok: boolean; error?: string }> {
+  const dest = join(modelDir(), VOSK_MODEL)
+  if (fs.existsSync(dest)) return { ok: true }
+  fs.mkdirSync(modelDir(), { recursive: true })
+  try {
+    const res = await net.fetch(VOSK_URL)
+    if (!res.ok) return { ok: false, error: `download failed (${res.status})` }
+    const buf = Buffer.from(await res.arrayBuffer())
+    fs.writeFileSync(`${dest}.part`, buf)
+    fs.renameSync(`${dest}.part`, dest)
+    return { ok: true }
+  } catch (e) {
+    return { ok: false, error: (e as Error).message }
+  }
+}
+
+// ---------- app ----------
+
+let lastGreetingPending = false
+
 function wireIpc(): void {
-  ipcMain.handle('settings:get', () => settings())
+  ipcMain.handle('settings:get', () => settings.public())
   ipcMain.on('settings:set', (_e, patch: Partial<LunaSettings>) => {
-    if (typeof patch.muted === 'boolean') store.muted = patch.muted
-    if (typeof patch.roaming === 'boolean') store.roaming = patch.roaming
-    if (typeof patch.size === 'number') resizeBy(patch.size - store.size)
-    saveStore()
+    const prevSize = settings.data.size
+    settings.patch(patch)
+    if (settings.data.size !== prevSize) resizeTo(settings.data.size)
     broadcastSettings()
   })
+  ipcMain.handle('secrets:set', (_e, name: SecretName, value: string) => {
+    if (!['gemini', 'router', 'spotify'].includes(name)) return false
+    const ok = settings.setSecret(name, value)
+    broadcastSettings()
+    return ok
+  })
+  ipcMain.handle('router:test', async () => {
+    const cfg = routerCfg()
+    try {
+      const models = await routerModels(cfg).catch(() => [] as string[])
+      const reply = await routerChat(cfg, [{ role: 'user', content: 'Reply with exactly: pong' }], { maxTokens: 10, timeoutMs: 30_000 })
+      return { ok: true, reply: reply.trim().slice(0, 50), models: models.slice(0, 40) }
+    } catch (e) {
+      return { ok: false, error: (e as Error).message }
+    }
+  })
+
   ipcMain.on('drawer:toggle', toggleDrawer)
   ipcMain.on('drawer:hide', hideDrawer)
   ipcMain.on('pet:drag-start', () => {
@@ -438,39 +556,149 @@ function wireIpc(): void {
   ipcMain.on('pet:drag-move', () => {
     if (!pet || !drag) return
     const c = screen.getCursorScreenPoint()
-    setPetBounds({ x: drag.wx + c.x - drag.cx, y: drag.wy + c.y - drag.cy, width: store.size, height: store.size })
+    const size = settings.data.size
+    setPetBounds({ x: drag.wx + c.x - drag.cx, y: drag.wy + c.y - drag.cy, width: size, height: size })
     pet.webContents.send('drag-x', c.x)
   })
   ipcMain.on('pet:drag-end', () => {
     if (!pet || !drag) return
     drag = null
     setPetBounds(clampInside(pet.getBounds()))
-    saveStore()
+    savePosition()
   })
   ipcMain.on('pet:hop', (_e, dx: number, dy: number, ms: number) => hop(dx, dy, ms))
-  ipcMain.on('pet:resize-by', (_e, d: number) => resizeBy(d))
+  ipcMain.on('pet:resize-by', (_e, d: number) => {
+    resizeTo(settings.data.size + d)
+    broadcastSettings()
+  })
   ipcMain.on('pet:trigger', (_e, action: string) => pet?.webContents.send('trigger', action))
   ipcMain.on('pet:say', (_e, text: string) => pet?.webContents.send('say', text))
-  ipcMain.on('pet:busy', (_e, busy: boolean) => setBusy(busy))
+  ipcMain.on('pet:busy', (_e, busy: boolean) => setBusy('pet', busy))
   ipcMain.on('pet:status', (_e, s: string) => drawer?.webContents.send('status', s))
+
+  // voice
+  ipcMain.handle('voice:config', (e) => {
+    if (e.sender !== pet?.webContents) return { error: 'not allowed' }
+    const apiKey = settings.getSecret('gemini')
+    if (!apiKey) return { error: 'Add your Gemini API key in Settings to talk with me.' }
+    const greetings = JSON.parse(memory.getMeta('greetings') ?? '[]') as string[]
+    lastGreetingPending = true
+    const decls = [...TOOL_DECLARATIONS, ...extraDeclarations]
+    return {
+      apiKey,
+      model: settings.data.liveModel,
+      voice: settings.data.voice,
+      systemInstruction: personaPrompt(settings.public(), memory.memoryPrompt(3000), greetings),
+      tools: [{ functionDeclarations: decls }],
+      alexaMaxTurns: settings.data.alexaMaxTurns,
+      bridge: settings.data.alexaBridge
+    }
+  })
+  ipcMain.handle('tool:run', (_e, name: string, args: Record<string, unknown>) => tools.run(name, args ?? {}))
+  ipcMain.on('conv:add', (_e, role: 'user' | 'luna', text: string) => {
+    memory.addTurn(sessionId, role, text)
+    if (role === 'luna' && lastGreetingPending) {
+      lastGreetingPending = false
+      const g = JSON.parse(memory.getMeta('greetings') ?? '[]') as string[]
+      memory.setMeta('greetings', JSON.stringify([...g, text.slice(0, 120)].slice(-8)))
+    }
+    scheduleHygiene()
+  })
+  ipcMain.on('voice:idle', () => scheduleHygiene())
+  ipcMain.on('voice:state', (_e, s: VoiceState) => {
+    voiceState = s
+    setBusy('voice', s.status === 'speaking' || s.bridge)
+    drawer?.webContents.send('voice:state', s)
+  })
+  ipcMain.on('voice:command', (_e, cmd) => {
+    if (cmd?.type === 'bridge') {
+      settings.patch({ alexaBridge: !!cmd.on })
+      broadcastSettings()
+    }
+    pet?.webContents.send('voice:command', cmd)
+  })
+  ipcMain.on('voice:transcript', (_e, t) => drawer?.webContents.send('voice:transcript', t))
+  ipcMain.handle('wake:model-url', () =>
+    fs.existsSync(join(modelDir(), VOSK_MODEL)) ? `luna-model://models/${VOSK_MODEL}` : null
+  )
+  ipcMain.handle('wake:download', () => downloadWakeModel())
+
+  // chat + memory
+  ipcMain.on('chat:send', (_e, text: string) => void handleChat(String(text).slice(0, 8000)))
+  ipcMain.handle('memory:list', () => memory.listMemories())
+  ipcMain.handle('memory:save', (_e, m: { id?: number; category: string; content: string }) => {
+    if (m.id) memory.updateMemory(m.id, m.content, m.category)
+    else memory.addMemory(m.category, m.content)
+    return memory.listMemories()
+  })
+  ipcMain.handle('memory:delete', (_e, id: number) => {
+    memory.deleteMemory(id)
+    return memory.listMemories()
+  })
+  ipcMain.handle('memory:hygiene', () => hygiene())
+  ipcMain.on('confirm:respond', (_e, id: string, approved: boolean) => void tools.resolve(id, approved, 'ui'))
+}
+
+// declarations added by later phases (vision, studio, screen, agent)
+export const extraDeclarations: { name: string; description: string; parameters?: unknown }[] = []
+export const ipcReady: ((deps: { tools: ToolHost; send: typeof send; chat: typeof chat }) => void)[] = []
+
+function registerHotkeys(): void {
+  if (!globalShortcut.register('Alt+Space', hotkeyTalk)) {
+    if (!globalShortcut.register('Alt+Shift+Space', hotkeyTalk)) console.log('[luna] no talk hotkey could be registered')
+    else console.log('[luna] Alt+Space unavailable, using Alt+Shift+Space')
+  }
+  globalShortcut.register('Alt+Shift+M', () => setMuted(!settings.data.muted))
 }
 
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  app.on('second-instance', showDrawer)
+  app.on('second-instance', () => showDrawer())
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     app.setAppUserModelId('com.indrajit.luna')
-    store = loadStore()
+    settings.load()
+    memory = new MemoryStore(join(app.getPath('userData'), 'luna-memory.db'))
+    tools = new ToolHost({
+      memory,
+      router: routerCfg,
+      homeCity: () => settings.data.city,
+      spotifyToken: () => settings.getSecret('spotify'),
+      showDoc: (d) => {
+        drawer?.webContents.send('doc', d)
+        showDrawer(false)
+      },
+      notifyChat: (t) => chat('system', t),
+      notifyVoice: (t) => {
+        if (voiceState.status === 'listening' || voiceState.status === 'speaking') pet?.webContents.send('voice:command', { type: 'text', text: t })
+      },
+      onConfirmations: (list) => {
+        send('confirmations', list)
+        if (list.length) showDrawer(false)
+      }
+    })
+
+    // only the mic and camera are ever granted; everything else is denied
+    session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
+      cb(permission === 'media' || permission === 'clipboard-sanitized-write')
+    })
+    protocol.handle('luna-model', (req) => {
+      const name = decodeURIComponent(new URL(req.url).pathname).replace(/^\/+/, '')
+      const file = join(modelDir(), name)
+      if (!file.startsWith(modelDir()) || !fs.existsSync(file)) return new Response('not found', { status: 404 })
+      return net.fetch(pathToFileURL(file).toString())
+    })
+
     wireIpc()
+    for (const r of ipcReady) r({ tools, send, chat })
     createPet()
     createDrawer()
-    registerHotkey()
+    registerHotkeys()
 
     tray = new Tray(trayIcon())
     tray.setToolTip('Luna')
-    tray.on('click', toggleDrawer)
+    tray.on('click', () => toggleDrawer())
     buildTrayMenu()
 
     setInterval(pollCursor, 50)
@@ -482,9 +710,12 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('before-quit', () => {
     quitting = true
-    saveStore()
+    savePosition()
   })
-  app.on('will-quit', () => globalShortcut.unregisterAll())
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll()
+    memory?.close()
+  })
   app.on('window-all-closed', () => {
     // tray app: stay alive
   })

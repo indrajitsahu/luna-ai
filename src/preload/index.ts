@@ -7,20 +7,22 @@ function on<T>(channel: string, cb: (v: T) => void): () => void {
   return () => ipcRenderer.removeListener(channel, h)
 }
 
-const view = new URLSearchParams(location.search).get('view') === 'drawer' ? 'drawer' : 'pet'
+const view = new URLSearchParams(location.search).get('view') ?? 'pet'
 
 const api: LunaApi = {
   view,
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (patch) => ipcRenderer.send('settings:set', patch),
   onSettings: (cb) => on('settings', cb),
+  setSecret: (name, value) => ipcRenderer.invoke('secrets:set', name, value),
+  testRouter: () => ipcRenderer.invoke('router:test'),
   toggleDrawer: () => ipcRenderer.send('drawer:toggle'),
   hideDrawer: () => ipcRenderer.send('drawer:hide'),
   dragStart: () => ipcRenderer.send('pet:drag-start'),
   dragMove: () => ipcRenderer.send('pet:drag-move'),
-  setBusy: (b) => ipcRenderer.send('pet:busy', b),
   dragEnd: () => ipcRenderer.send('pet:drag-end'),
   onDragX: (cb) => on('drag-x', cb),
+  setBusy: (b) => ipcRenderer.send('pet:busy', b),
   hop: (dx, dy, ms) => ipcRenderer.send('pet:hop', dx, dy, ms),
   resizeBy: (d) => ipcRenderer.send('pet:resize-by', d),
   onCursor: (cb) => on('cursor', cb),
@@ -34,7 +36,31 @@ const api: LunaApi = {
   onSay: (cb) => on('say', cb),
   onDrawerVisible: (cb) => on('drawer-visible', cb),
   sendStatus: (s) => ipcRenderer.send('pet:status', s),
-  onStatus: (cb) => on('status', cb)
+  onStatus: (cb) => on('status', cb),
+
+  getVoiceConfig: () => ipcRenderer.invoke('voice:config'),
+  runTool: (name, args) => ipcRenderer.invoke('tool:run', name, args),
+  addTurn: (role, text) => ipcRenderer.send('conv:add', role, text),
+  voiceIdle: () => ipcRenderer.send('voice:idle'),
+  setVoiceState: (s) => ipcRenderer.send('voice:state', s),
+  onVoiceState: (cb) => on('voice:state', cb),
+  onVoiceCommand: (cb) => on('voice:command', cb),
+  voiceCommand: (cmd) => ipcRenderer.send('voice:command', cmd),
+  transcript: (t) => ipcRenderer.send('voice:transcript', t),
+  onTranscript: (cb) => on('voice:transcript', cb),
+  wakeModelUrl: () => ipcRenderer.invoke('wake:model-url'),
+  downloadWakeModel: () => ipcRenderer.invoke('wake:download'),
+
+  sendChat: (text) => ipcRenderer.send('chat:send', text),
+  onChat: (cb) => on('chat', cb),
+  listMemories: () => ipcRenderer.invoke('memory:list'),
+  saveMemory: (m) => ipcRenderer.invoke('memory:save', m),
+  deleteMemory: (id) => ipcRenderer.invoke('memory:delete', id),
+  runHygiene: () => ipcRenderer.invoke('memory:hygiene'),
+  onConfirmations: (cb) => on('confirmations', cb),
+  respondConfirmation: (id, approved) => ipcRenderer.send('confirm:respond', id, approved),
+  onDoc: (cb) => on('doc', cb),
+  onMemoriesChanged: (cb) => on('memories-changed', cb)
 }
 
 contextBridge.exposeInMainWorld('luna', api)

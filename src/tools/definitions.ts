@@ -1,0 +1,127 @@
+// Function declarations exposed to Gemini Live. Schema uses the Gemini OpenAPI subset.
+import { MOODS } from '../pet/expressions'
+
+type Schema = {
+  type: 'OBJECT' | 'STRING' | 'NUMBER' | 'INTEGER' | 'BOOLEAN' | 'ARRAY'
+  description?: string
+  enum?: string[]
+  properties?: Record<string, Schema>
+  required?: string[]
+  items?: Schema
+}
+
+export interface FunctionDeclaration {
+  name: string
+  description: string
+  parameters?: Schema
+}
+
+const str = (description: string, e?: string[]): Schema => ({ type: 'STRING', description, ...(e ? { enum: e } : {}) })
+const num = (description: string): Schema => ({ type: 'NUMBER', description })
+const bool = (description: string): Schema => ({ type: 'BOOLEAN', description })
+const obj = (properties: Record<string, Schema>, required: string[] = []): Schema => ({
+  type: 'OBJECT',
+  properties,
+  required
+})
+
+export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  {
+    name: 'set_pet_mood',
+    description:
+      "Change Luna's face to match her emotional tone. Call it whenever your mood shifts (amused, annoyed, curious, excited, shy, sad...). Fast, no reply needed.",
+    parameters: obj(
+      { mood: str('expression', Object.keys(MOODS)), intensity: num('0.0 to 1.0') },
+      ['mood']
+    )
+  },
+  {
+    name: 'get_weather',
+    description: "Current weather and today's forecast. Omit city to use the user's home city.",
+    parameters: obj({ city: str('city name, optional') })
+  },
+  {
+    name: 'open_url',
+    description: 'Open a website in the default browser. Accepts a full URL or a site name like youtube, github, gmail.',
+    parameters: obj({ url: str('URL or known site name') }, ['url'])
+  },
+  {
+    name: 'open_app',
+    description: 'Launch an installed Windows app by name (e.g. notepad, calculator, chrome, vs code, spotify, terminal).',
+    parameters: obj({ name: str('app name') }, ['name'])
+  },
+  {
+    name: 'play_spotify',
+    description: 'Play or search a song, artist or playlist on Spotify.',
+    parameters: obj({ query: str('what to play') }, ['query'])
+  },
+  { name: 'read_clipboard', description: 'Read the text currently copied to the clipboard.' },
+  {
+    name: 'list_files',
+    description: 'List files in a folder. Shortcuts: desktop, documents, downloads, workspace.',
+    parameters: obj({ dir: str('folder path or shortcut') }, ['dir'])
+  },
+  {
+    name: 'read_file',
+    description: 'Read a text file (up to 200 KB).',
+    parameters: obj({ path: str('file path') }, ['path'])
+  },
+  {
+    name: 'write_workspace_doc',
+    description:
+      "Create or overwrite a Markdown, text or HTML document inside the user's Documents/Luna workspace and show it in the workspace viewer. No confirmation needed.",
+    parameters: obj({ filename: str('e.g. notes.md'), content: str('full file content') }, ['filename', 'content'])
+  },
+  {
+    name: 'generate_document',
+    description:
+      'Have the background model write a long document, detailed notes or a full code solution, saved into the workspace and shown to the user. Use for anything longer than a few paragraphs.',
+    parameters: obj({ request: str('what to write, with all details'), filename: str('e.g. redis-notes.md') }, ['request', 'filename'])
+  },
+  {
+    name: 'write_file',
+    description: 'Write a file anywhere. Outside Documents/Luna this needs the user to confirm.',
+    parameters: obj({ path: str('absolute path'), content: str('full content') }, ['path', 'content'])
+  },
+  {
+    name: 'delete_file',
+    description: 'Delete a file. Outside Documents/Luna this needs the user to confirm.',
+    parameters: obj({ path: str('absolute path') }, ['path'])
+  },
+  {
+    name: 'run_command',
+    description:
+      'Run a PowerShell command. Always requires the user to confirm; destructive commands are blocked.',
+    parameters: obj({ command: str('PowerShell command'), cwd: str('working directory, optional') }, ['command'])
+  },
+  {
+    name: 'confirm_action',
+    description:
+      'Approve or reject a pending action after the user clearly said yes or no out loud. Only call with approved=true after an explicit yes.',
+    parameters: obj({ id: str('pending confirmation id'), approved: bool('true only on explicit yes') }, ['id', 'approved'])
+  },
+  {
+    name: 'remember_fact',
+    description: 'Save a durable fact about the user to long-term memory when they ask you to remember something.',
+    parameters: obj(
+      { content: str('one short sentence'), category: str('category', ['personal', 'preferences', 'coding', 'projects', 'habits', 'jokes', 'other']) },
+      ['content']
+    )
+  },
+  {
+    name: 'start_mock_interview',
+    description: 'Switch into technical interviewer mode.',
+    parameters: obj({ topic: str('e.g. system design, React, DSA'), difficulty: str('level', ['easy', 'medium', 'hard']) }, ['topic'])
+  },
+  {
+    name: 'end_mock_interview',
+    description: 'Finish the mock interview; the background model writes rubric scores and feedback.'
+  },
+  {
+    name: 'start_alexa_bridge',
+    description:
+      'Start talking to Alexa (or another voice assistant in the room) on the user\'s behalf. After calling, say "Alexa, <request>" out loud, then wait for Alexa\'s reply.',
+    parameters: obj({ request: str('what to ask Alexa'), language: str('language', ['english', 'hindi']) }, ['request'])
+  },
+  { name: 'end_alexa_bridge', description: 'Stop talking to Alexa and report back to the user.' }
+]
