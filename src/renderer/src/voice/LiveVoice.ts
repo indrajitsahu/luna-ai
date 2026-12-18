@@ -1,6 +1,7 @@
 // Real-time voice brain: Gemini Live over a raw BidiGenerateContent WebSocket,
 // mic in at 16 kHz PCM, audio out at 24 kHz PCM. Raw protocol (no SDK) so every close code/reason surfaces.
-import { MicCapture, PcmPlayer, int16ToBase64 } from './audio'
+import { MicCapture, PcmPlayer, int16ToBase64, playTts } from './audio'
+import { pickSystemVoice, systemVoicePrefs } from '@pet/systemVoice'
 import type { VoiceConfig, VoiceState, VoiceStatus } from '@shared/types'
 import { LIVE_WS_URL, liveCloseText, liveRetryable } from '@shared/providers'
 import { ThinkingHum } from './thinkingHum'
@@ -277,9 +278,7 @@ export class LiveVoice {
     const detail = this.detail
     this.setStatus('speaking', detail)
     const r = await window.luna.tts(text)
-    if (this.fallback && r.ok && r.pcm) {
-      this.player.stop()
-      this.player.enqueue(r.pcm)
+    if (this.fallback && r.ok && playTts(this.player, r)) {
       while (this.fallback && this.player.playing) await new Promise((res) => setTimeout(res, 120))
     } else if (this.fallback) await systemSpeak(text, this.lang)
     this.cutter.reset() // drop any echo of her own voice
@@ -587,9 +586,9 @@ function systemSpeak(text: string, lang: Lang | null): Promise<void> {
   if (!synth) return Promise.resolve()
   return new Promise((resolve) => {
     const u = new SpeechSynthesisUtterance(text)
-    const voices = synth.getVoices()
-    const want = lang === 'Hindi' ? 'hi' : lang === 'Odia' ? 'or' : 'en'
-    u.voice = voices.find((v) => v.lang.startsWith(want) && /female|zira|heera|kalpana|aria|jenny/i.test(v.name)) ?? voices.find((v) => v.lang.startsWith(want)) ?? voices.find((v) => v.lang.startsWith('en')) ?? null
+    u.voice = pickSystemVoice(lang === 'Hindi' ? 'hi' : lang === 'Odia' ? 'or' : 'en')
+    u.rate = systemVoicePrefs.rate
+    u.pitch = systemVoicePrefs.pitch
     const done = (): void => {
       window.clearTimeout(cap)
       resolve()

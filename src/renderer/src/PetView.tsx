@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { FaceEngine, HEAD_H, HEAD_R, HEAD_W } from '@pet/FaceEngine'
 import { BehaviorEngine } from '@pet/BehaviorEngine'
 import { LiveVoice } from './voice/LiveVoice'
+import { playTts } from './voice/audio'
 import { WakeWord } from './voice/WakeWord'
 import { HandTracker } from './vision/HandTracker'
 import { handCommand, type HandCommand } from '@shared/handCommands'
@@ -10,7 +11,8 @@ import type { LunaSettings, ScreenState, VoiceStatus } from '@shared/types'
 import { gifBucket, type GifInfo, type GifMood, type PetVisual } from '@shared/gifs'
 import { GifScheduler } from '@pet/gifScheduler'
 import { AudioWave, type WaveLevels } from '@pet/AudioWave'
-import { toneParams, voiceStyleLine } from '@shared/voiceTone'
+import { systemProsody, toneParams, voiceStyleLine } from '@shared/voiceTone'
+import { systemVoicePrefs } from '@pet/systemVoice'
 
 const FADE_MS = 380
 
@@ -150,6 +152,7 @@ export function PetView(): React.JSX.Element {
       voice.hum.enabled = s.thinkingHum
       // live voice EQ: applies to the very next audio sample, Live and read-aloud alike
       voice.player.setTone(toneParams(s.voiceSoftness, s.voiceTreble, s.voicePace))
+      Object.assign(systemVoicePrefs, { name: s.systemVoice }, systemProsody(s.voicePace, s.voiceExpressiveness))
       // pace / expressiveness: tell the open session (no reply asked); new sessions get it in the persona
       if (settings && voice.live && (s.voicePace !== settings.voicePace || s.voiceExpressiveness !== settings.voiceExpressiveness)) {
         window.clearTimeout(styleTimer)
@@ -197,12 +200,10 @@ export function PetView(): React.JSX.Element {
       const gen = ++sayGen
       const r = await luna.tts(text)
       if (gen !== sayGen || voice.live) return
-      if (!r.ok || !r.pcm) {
+      if (!r.ok || !playTts(voice.player, r)) {
         console.warn('[tts]', r.error)
         return b.speak(text)
       }
-      voice.player.stop()
-      voice.player.enqueue(r.pcm)
       luna.setBusy(true)
       const done = window.setInterval(() => {
         if (voice.player.playing) return

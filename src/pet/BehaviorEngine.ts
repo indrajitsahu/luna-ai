@@ -1,6 +1,7 @@
 import type { FaceEngine } from './FaceEngine'
 import { MOODS, NEUTRAL, resolve, type Expr, type FaceParams } from './expressions'
 import type { CursorInfo, SystemPulse } from '../shared/types'
+import { pickSystemVoice, systemVoicePrefs } from './systemVoice'
 
 type Step = Generator<number, void, unknown>
 type GestureFn = (b: BehaviorEngine) => Step
@@ -293,13 +294,10 @@ export class BehaviorEngine {
       return
     }
     const u = new SpeechSynthesisUtterance(text)
-    const voices = synth.getVoices()
-    const voice =
-      voices.find((v) => /aria|jenny|zira|female/i.test(v.name) && v.lang.startsWith('en')) ??
-      voices.find((v) => v.lang.startsWith('en'))
+    const voice = pickSystemVoice('en')
     if (voice) u.voice = voice
-    u.pitch = 1.35
-    u.rate = 1.05
+    u.pitch = systemVoicePrefs.pitch
+    u.rate = systemVoicePrefs.rate
     u.onboundary = () => {
       this.bump = 1
     }

@@ -15,6 +15,8 @@ export interface LunaSettings {
   neuralVoice: string
   /** Groq Orpheus voice */
   groqVoice: string
+  /** Windows voice for the system read-aloud ('' = best match for the language) */
+  systemVoice: string
   /** voice conversation engine: Gemini Live native audio, or Groq Whisper + text brain + read-aloud voice */
   voiceEngine: 'live' | 'groq'
   /** Azure Speech region for the neural voices, e.g. centralindia */
@@ -176,7 +178,8 @@ export interface LunaApi {
   listGifs(): Promise<import('./gifs').GifInfo[]>
   saveSettings(): Promise<{ ok: boolean }>
   onSettingsUpdated(cb: () => void): () => void
-  tts(text: string): Promise<{ ok: boolean; pcm?: string; error?: string }>
+  /** read-aloud audio: one 24 kHz PCM16 clip, or several chunks (Groq) to crossfade */
+  tts(text: string): Promise<{ ok: boolean; pcm?: string; chunks?: string[]; error?: string }>
   /** fallback voice: 16 kHz PCM16 (base64) to text via Groq Whisper; ok:false when no Groq key */
   transcribe(pcm: string): Promise<{ ok: boolean; text?: string; error?: string }>
   /** chat voice note (16 kHz PCM16 base64): Groq Whisper, else Gemini */

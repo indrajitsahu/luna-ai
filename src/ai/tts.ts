@@ -47,11 +47,11 @@ export async function geminiTts(
 }
 
 /** Azure Speech neural voices (same voices Edge reads aloud with), official free F0 tier, 24 kHz PCM. */
-export async function azureTts(apiKey: string, region: string, text: string, voice: { name: string; locale: string }, rate = 1, fetchImpl: typeof fetch = fetch): Promise<string> {
+export async function azureTts(apiKey: string, region: string, text: string, voice: { name: string; locale: string }, rate = 1, pitchPct = 0, fetchImpl: typeof fetch = fetch): Promise<string> {
   if (!apiKey || !region) throw new TtsError('Azure Speech key or region not set')
   const esc = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   const pct = Math.round((rate - 1) * 100)
-  const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${voice.locale}"><voice name="${voice.name}"><prosody rate="${pct >= 0 ? '+' : ''}${pct}%">${esc}</prosody></voice></speak>`
+  const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${voice.locale}"><voice name="${voice.name}"><prosody rate="${pct >= 0 ? '+' : ''}${pct}%" pitch="${pitchPct >= 0 ? '+' : ''}${pitchPct}%">${esc}</prosody></voice></speak>`
   const r = await fetchImpl(`https://${encodeURIComponent(region.trim())}.tts.speech.microsoft.com/cognitiveservices/v1`, {
     method: 'POST',
     headers: { 'Ocp-Apim-Subscription-Key': apiKey, 'Content-Type': 'application/ssml+xml', 'X-Microsoft-OutputFormat': 'raw-24khz-16bit-mono-pcm', 'User-Agent': 'Luna' },
@@ -176,20 +176,51 @@ export function wavToPcm24k(wav: Buffer): Buffer {
 export const GROQ_TTS_MODEL = 'canopylabs/orpheus-v1-english'
 
 /** Groq Orpheus TTS; replies are sent in <200 character chunks (the endpoint's input limit) and joined. */
-export async function groqTts(apiKey: string, text: string, voice: string, fetchImpl: typeof fetch = fetch): Promise<string> {
+/** Orpheus vocal direction for Luna's mood; only when Expressiveness is above neutral. */
+export function orpheusDirection(mood: string | undefined, expressiveness: number): string {
+  if (expressiveness <= 50) return ''
+  const m: Record<string, string> = {
+    happy: 'cheerful',
+    excited: 'excited',
+    proud: 'cheerful',
+    love: 'warm',
+    curious: 'friendly',
+    surprised: 'excited',
+    shy: 'softly',
+    sad: 'softly',
+    sleepy: 'softly',
+    thinking: 'friendly',
+    confused: 'friendly',
+    annoyed: 'friendly'
+  }
+  return m[mood ?? ''] ?? (expressiveness > 75 ? 'cheerful' : 'warm')
+}
+
+/**
+ * Groq Orpheus TTS, one request per <200 character chunk (the endpoint's input limit). Returns the
+ * chunks separately (24 kHz PCM16, base64) so the player can crossfade them instead of hard-cutting.
+ * `direction` (e.g. "cheerful") is spoken as a vocal direction at the start of every chunk.
+ */
+export async function groqTts(apiKey: string, text: string, voice: string, direction = '', fetchImpl: typeof fetch = fetch): Promise<string[]> {
   if (!apiKey) throw new TtsError('Groq API key not set')
-  const parts: Buffer[] = []
-  for (const input of chunkText(text, 190)) {
+  const tag = direction ? `[${direction}] ` : ''
+  const parts: string[] = []
+  for (const input of chunkText(text, 190 - tag.length)) {
     const r = await fetchImpl('https://api.groq.com/openai/v1/audio/speech', {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: GROQ_TTS_MODEL, input, voice: voice || 'hannah', response_format: 'wav' }),
+      body: JSON.stringify({ model: GROQ_TTS_MODEL, input: tag + input, voice: voice || 'hannah', response_format: 'wav' }),
       signal: AbortSignal.timeout(20_000)
     })
-    if (!r.ok) throw new TtsError(`Groq TTS HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 160)}`)
-    parts.push(wavToPcm24k(Buffer.from(await r.arrayBuffer())))
+    if (!r.ok) {
+      const body = await r.text().catch(() => '')
+      if (/terms acceptance/i.test(body))
+        throw new TtsError('Groq Orpheus needs a one-time terms acceptance on your Groq account: open console.groq.com > Playground, pick canopylabs/orpheus-v1-english and accept its terms')
+      throw new TtsError(`Groq TTS HTTP ${r.status}: ${body.slice(0, 160)}`)
+    }
+    parts.push(wavToPcm24k(Buffer.from(await r.arrayBuffer())).toString('base64'))
   }
-  return Buffer.concat(parts).toString('base64')
+  return parts
 }
 
 /** Speech to text through Gemini audio understanding (voice-note fallback when there is no Groq key). */

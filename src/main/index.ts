@@ -36,10 +36,10 @@ import { parseSearchTag, tavilySearch, wikipediaSearch, type WebResult } from '.
 import { initDocs } from './docs'
 import { initGifs } from './gifs'
 import { settingPatch } from '../shared/settingCommands'
-import { GEMINI_TTS_MODELS, azureTts, elevenTts, geminiTranscribe, geminiTts, groqTranscribe, groqTts } from '../ai/tts'
+import { GEMINI_TTS_MODELS, azureTts, elevenTts, geminiTranscribe, geminiTts, groqTranscribe, groqTts, orpheusDirection } from '../ai/tts'
 import { findVoice, pickNeuralVoice } from '../shared/voices'
 import { extractToolCalls, toolConfirmation, type TextToolCall } from '../ai/toolCallText'
-import { toneParams } from '../shared/voiceTone'
+import { edgeProsody } from '../shared/voiceTone'
 import { CHAT_MOODS, parseChatReply } from '../ai/chatReply'
 import { personaPrompt } from '../ai/prompts'
 import { TOOL_DECLARATIONS } from '../tools/definitions'
@@ -659,6 +659,7 @@ async function hygiene(): Promise<{ ok: boolean; processed?: number; error?: str
 // ---------- text chat via the unified brain ----------
 
 let mutedNoticeShown = false
+let lastMood: { mood?: string; at: number } = { at: 0 }
 
 // tools a text reply may run (Live-only flows and confirm_action stay out: approvals are the user's click)
 const TEXT_TOOL_SKIP = new Set(['confirm_action', 'start_mock_interview', 'end_mock_interview', 'start_alexa_bridge', 'end_alexa_bridge'])
@@ -701,6 +702,7 @@ async function handleChat(text: string): Promise<void> {
   const wasMuted = settings.data.muted
   try {
     const { reply, mood, doc, sources } = await composeReply(text, brainCfg(), false)
+    lastMood = { mood, at: Date.now() }
     if (mood) pet?.webContents.send('trigger', `mood:${mood}`)
     if (doc) void tools.run('generate_document', { request: `${doc}. The user's request: ${text}`, filename: `${doc}.md` })
     memory.addTurn(sessionId, 'luna', reply)
@@ -727,7 +729,7 @@ async function composeReply(text: string, cfg: BrainConfig, voice: boolean): Pro
     }))
     const related = memory.recall(text, 6).map((m) => `- [${m.category}] ${m.content}`)
     const mode = voice
-      ? 'You are talking out loud right now (voice). Reply in 1-3 short spoken sentences, no Markdown, no lists, no emoji.'
+      ? 'You are talking out loud right now: every word is spoken by a voice engine. Sound like a warm friend talking, not a written answer: 1-3 short natural sentences, contractions, small reactions ("oh nice!", "hmm, okay"), commas and the odd "..." for natural pauses. Never use Markdown, asterisks, emoji, lists, headings, URLs or bracketed stage directions; write numbers and symbols the way you would say them.'
       : 'You are in text chat right now. Answer helpfully; Markdown is fine. Keep it short unless asked for detail.'
     const sys = `${personaPrompt(settings.public(), memory.memoryPrompt())}${related.length ? `\n\nMOST RELEVANT TO THIS MESSAGE\n${related.join('\n')}` : ''}\n\n${mode}\nStart every reply with one mood tag that fits how you feel answering, exactly like [mood:happy]. Allowed moods: ${CHAT_MOODS.join(', ')}.\nIf the user asks you to write, draft or create a document, reply with a short confirmation and then a line [doc:<short title>] on its own; the document is written for you.`
     const google = cfg.provider === 'google'
@@ -835,14 +837,17 @@ function wireIpc(): void {
     const p = settings.data.ttsProvider
     try {
       // neural is the default, and the stand-in for Gemini TTS while the Gemini quota cools down
-      if (p === 'groq') return { ok: true, pcm: await groqTts(settings.getSecret('groq'), t, settings.data.groqVoice) }
+      // Luna's latest mood (from the reply being read) colours the delivery
+      const mood = Date.now() - lastMood.at < 60_000 ? lastMood.mood : undefined
+      if (p === 'groq') return { ok: true, chunks: await groqTts(settings.getSecret('groq'), t, settings.data.groqVoice, orpheusDirection(mood, settings.data.voiceExpressiveness)) }
       if (p === 'neural' || (p === 'gemini' && quotaOut())) {
         const key = settings.getSecret('azure')
         const region = settings.public().azureRegion
         if (!key || !region) return { ok: false, error: 'Edge Neural needs an Azure Speech key + region: using the Windows voice' }
         const s = settings.data
         const voice = pickNeuralVoice(s.neuralVoice, detectLanguage(t), findVoice(s.voice)?.gender ?? 'female')
-        return { ok: true, pcm: await azureTts(key, region, t, voice, toneParams(50, 50, s.voicePace).rate) }
+        const pros = edgeProsody(s.voicePace, s.voiceExpressiveness, mood)
+        return { ok: true, pcm: await azureTts(key, region, t, voice, pros.rate, pros.pitchPct) }
       }
       if (settings.data.ttsProvider === 'elevenlabs') return { ok: true, pcm: await elevenTts(settings.getSecret('elevenlabs'), settings.data.elevenVoiceId, t) }
       if (settings.data.ttsProvider === 'gemini') {
@@ -941,6 +946,7 @@ function wireIpc(): void {
     try {
       const cfg = settings.data.voiceEngine === 'groq' && !(brainCfg().provider === 'google' && quotaOut()) ? brainCfg() : fallbackBrainCfg()
       const r = await composeReply(t, cfg, true)
+      lastMood = { mood: r.mood, at: Date.now() }
       return { ok: true, text: r.reply, mood: r.mood, sources: r.sources }
     } catch (e) {
       return { ok: false, error: (e as Error).message }

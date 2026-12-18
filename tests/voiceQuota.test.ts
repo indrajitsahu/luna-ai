@@ -87,13 +87,13 @@ describe('neural voices', () => {
       req = { url, init }
       return new Response(new Uint8Array([1, 2, 3, 4]))
     }) as unknown as typeof fetch
-    const pcm = await azureTts('k', 'centralindia', 'Tom & Jerry <3', neuralVoice('English', 'female'), 1.06, f)
+    const pcm = await azureTts('k', 'centralindia', 'Tom & Jerry <3', neuralVoice('English', 'female'), 1.06, 3, f)
     expect(pcm).toBe(Buffer.from([1, 2, 3, 4]).toString('base64'))
     expect(req!.url).toBe('https://centralindia.tts.speech.microsoft.com/cognitiveservices/v1')
     const h = req!.init.headers as Record<string, string>
     expect(h['X-Microsoft-OutputFormat']).toBe('raw-24khz-16bit-mono-pcm')
     expect(h['Ocp-Apim-Subscription-Key']).toBe('k')
-    expect(String(req!.init.body)).toContain('<voice name="en-IN-NeerjaNeural"><prosody rate="+6%">Tom &amp; Jerry &lt;3</prosody>')
+    expect(String(req!.init.body)).toContain('<voice name="en-IN-NeerjaNeural"><prosody rate="+6%" pitch="+3%">Tom &amp; Jerry &lt;3</prosody>')
   })
 })
 

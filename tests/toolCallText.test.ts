@@ -73,9 +73,23 @@ describe('Groq TTS', () => {
       bodies.push(JSON.parse(String(init.body)))
       return new Response(new Uint8Array(4))
     }) as unknown as typeof fetch
-    await groqTts('k', 'Hello there. '.repeat(30), 'diana', fake)
+    const chunks = await groqTts('k', 'Hello there. '.repeat(30), 'diana', 'cheerful', fake)
+    expect(chunks.length).toBe(bodies.length)
     expect(bodies.length).toBeGreaterThan(1)
-    expect(bodies.every((b) => b.model === 'canopylabs/orpheus-v1-english' && b.voice === 'diana' && b.input.length < 200)).toBe(true)
+    expect(bodies.every((b) => b.model === 'canopylabs/orpheus-v1-english' && b.voice === 'diana' && b.input.length < 200 && b.input.startsWith('[cheerful] '))).toBe(true)
+  })
+
+  it('maps mood to a vocal direction only above neutral expressiveness', async () => {
+    const { orpheusDirection } = await import('../src/ai/tts')
+    expect(orpheusDirection('happy', 50)).toBe('')
+    expect(orpheusDirection('happy', 70)).toBe('cheerful')
+    expect(orpheusDirection('shy', 90)).toBe('softly')
+    expect(orpheusDirection(undefined, 60)).toBe('warm')
+  })
+
+  it('explains the one-time Orpheus terms acceptance', async () => {
+    const fake = (async () => new Response('{"error":{"message":"The model requires terms acceptance."}}', { status: 400 })) as unknown as typeof fetch
+    await expect(groqTts('k', 'hi', 'troy', '', fake)).rejects.toThrow(/accept its terms/)
   })
 })
 

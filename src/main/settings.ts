@@ -22,6 +22,7 @@ const DEFAULTS: Stored = {
   azureRegion: '',
   neuralVoice: '',
   groqVoice: 'hannah',
+  systemVoice: '',
   voiceEngine: 'live',
   ttsV2: true,
   elevenVoiceId: '',

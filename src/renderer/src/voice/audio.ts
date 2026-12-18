@@ -28,7 +28,13 @@ export class MicCapture {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
       })
-      const ctx = new AudioContext()
+      // capture only: no output device at all, so opening / closing the mic never clicks the speakers
+      let ctx: AudioContext
+      try {
+        ctx = new AudioContext({ sinkId: { type: 'none' } } as AudioContextOptions)
+      } catch {
+        ctx = new AudioContext()
+      }
       const abandon = (): boolean => {
         if (gen === this.gen) return false
         stream.getTracks().forEach((t) => t.stop())
@@ -86,8 +92,32 @@ export function base64ToFloat32(b64: string): Float32Array<ArrayBuffer> {
   return out
 }
 
+const FADE_IN = 0.02
+const FADE_OUT = 0.025
+const XFADE = 0.015
+
+/** Drops near-silent lead-in / tail (keeps 10 ms) so chunk joins have no dead air. */
+export function trimSilence(x: Float32Array<ArrayBuffer>, rate = 24000, floor = 0.006): Float32Array<ArrayBuffer> {
+  let a = 0
+  let b = x.length
+  while (a < b && Math.abs(x[a]) < floor) a++
+  while (b > a && Math.abs(x[b - 1]) < floor) b--
+  const pad = Math.round(rate * 0.01)
+  return x.slice(Math.max(0, a - pad), Math.min(x.length, b + pad))
+}
+
+interface Voice {
+  src: AudioBufferSourceNode
+  env: GainNode
+  end: number
+  fadeAt: number
+}
+
 export class PcmPlayer {
-  private ctx: AudioContext | null = null
+  /** makeCtx: an OfflineAudioContext lets tests render exactly what Luna would play */
+  constructor(private makeCtx: () => BaseAudioContext = () => new AudioContext({ sampleRate: 24000 })) {}
+
+  private ctx: BaseAudioContext | null = null
   private analyser: AnalyserNode | null = null
   private gain: GainNode | null = null
   // live tone controls (Settings > Voice): warmth -> treble -> soft roll-off
@@ -96,12 +126,14 @@ export class PcmPlayer {
   private soft: BiquadFilterNode | null = null
   private tone: ToneParams = { warmthDb: 0, lowpassHz: 12000, trebleDb: 0, rate: 1 }
   private nextTime = 0
-  private sources = new Set<AudioBufferSourceNode>()
+  private voices = new Set<Voice>()
+  private last: Voice | null = null
   private data = new Float32Array(512)
 
-  private ensure(): AudioContext {
+  // one context and one EQ chain for the whole session: nodes are never rebuilt per utterance
+  private ensure(): BaseAudioContext {
     if (!this.ctx) {
-      this.ctx = new AudioContext({ sampleRate: 24000 })
+      this.ctx = this.makeCtx()
       this.gain = this.ctx.createGain()
       this.analyser = this.ctx.createAnalyser()
       this.analyser.fftSize = 512
@@ -118,25 +150,69 @@ export class PcmPlayer {
       this.gain.connect(this.warmth).connect(this.treble).connect(this.soft).connect(this.analyser).connect(this.ctx.destination)
       this.applyTone(true)
     }
-    if (this.ctx.state === 'suspended') void this.ctx.resume()
+    if (this.ctx instanceof AudioContext && this.ctx.state === 'suspended') void this.ctx.resume()
     return this.ctx
   }
 
-  enqueue(base64Pcm: string): void {
-    const ctx = this.ensure()
-    const samples = base64ToFloat32(base64Pcm)
+  /**
+   * Schedules one buffer behind its own envelope gain. `segment` marks a separate utterance piece
+   * (TTS chunk): it overlaps the previous one by a short crossfade. Streamed audio (Live) is joined
+   * sample-exact instead, and only faded where the stream starts or runs dry.
+   */
+  private schedule(samples: Float32Array<ArrayBuffer>, segment: boolean): void {
     if (!samples.length) return
+    const ctx = this.ensure()
+    const now = ctx.currentTime
     const buf = ctx.createBuffer(1, samples.length, 24000)
     buf.copyToChannel(samples, 0)
     const src = ctx.createBufferSource()
     src.buffer = buf
     src.playbackRate.value = this.tone.rate
-    src.connect(this.gain!)
-    const start = Math.max(ctx.currentTime + 0.03, this.nextTime)
+    const env = ctx.createGain()
+    src.connect(env).connect(this.gain!)
+    const prev = this.last
+    // still ahead of the playhead with its tail fade not yet begun: the stream continues seamlessly
+    const flowing = !!prev && prev.fadeAt > now + 0.005
+    let start = Math.max(now + 0.03, this.nextTime)
+    if (segment && flowing) start = Math.max(now + 0.005, this.nextTime - XFADE)
+    const dur = buf.duration / this.tone.rate
+    const end = start + dur
+    const g = env.gain
+    if (flowing && !segment) {
+      // contiguous stream: cancel the previous piece's tail fade, no fade-in here
+      prev!.env.gain.cancelScheduledValues(prev!.fadeAt)
+      prev!.env.gain.setValueAtTime(1, prev!.fadeAt)
+      g.setValueAtTime(1, start)
+    } else {
+      const fin = segment && flowing ? XFADE : FADE_IN
+      g.setValueAtTime(0, start)
+      g.linearRampToValueAtTime(1, start + Math.min(fin, dur / 3))
+    }
+    // tail fade on every piece; the next streamed piece cancels it if it arrives in time
+    const fadeAt = Math.max(start + Math.min(FADE_IN, dur / 3), end - Math.min(FADE_OUT, dur / 3))
+    g.setValueAtTime(1, fadeAt)
+    g.linearRampToValueAtTime(0, end)
     src.start(start)
-    this.nextTime = start + buf.duration / this.tone.rate
-    this.sources.add(src)
-    src.onended = () => this.sources.delete(src)
+    src.stop(end + 0.01)
+    const v: Voice = { src, env, end, fadeAt }
+    this.voices.add(v)
+    this.last = v
+    this.nextTime = end
+    src.onended = () => {
+      this.voices.delete(v)
+      env.disconnect()
+      if (this.last === v) this.last = null
+    }
+  }
+
+  /** Streamed PCM16 (Live audio): pieces join seamlessly. */
+  enqueue(base64Pcm: string): void {
+    this.schedule(base64ToFloat32(base64Pcm), false)
+  }
+
+  /** A whole TTS utterance or one of its chunks: silence trimmed, crossfaded into what is playing. */
+  enqueueSegment(base64Pcm: string): void {
+    this.schedule(trimSilence(base64ToFloat32(base64Pcm)), true)
   }
 
   /** Live EQ: glides to the new values (no clicks), also while Luna is talking. */
@@ -154,16 +230,24 @@ export class PcmPlayer {
     set(this.soft.frequency, Math.min(this.tone.lowpassHz, 11_900))
   }
 
-  /** Barge-in: drop everything queued immediately. */
+  /** Barge-in: a 25 ms fade, then everything queued is dropped (no click). */
   stop(): void {
-    for (const s of this.sources) {
-      try {
-        s.stop()
-      } catch {
-        // already stopped
+    if (this.ctx && this.voices.size) {
+      const now = this.ctx.currentTime
+      for (const v of this.voices) {
+        const g = v.env.gain
+        g.cancelScheduledValues(now)
+        g.setValueAtTime(g.value, now)
+        g.linearRampToValueAtTime(0, now + FADE_OUT)
+        try {
+          v.src.stop(now + FADE_OUT + 0.005)
+        } catch {
+          // already stopped
+        }
       }
     }
-    this.sources.clear()
+    this.voices.clear()
+    this.last = null
     this.nextTime = 0
   }
 
@@ -182,7 +266,16 @@ export class PcmPlayer {
 
   close(): void {
     this.stop()
-    void this.ctx?.close()
+    if (this.ctx instanceof AudioContext) void this.ctx.close()
     this.ctx = null
   }
+}
+
+/** Plays a read-aloud result (one clip or Groq chunks) through the shared player; false if there is no audio. */
+export function playTts(player: PcmPlayer, r: { pcm?: string; chunks?: string[] }): boolean {
+  const parts = r.chunks?.length ? r.chunks : r.pcm ? [r.pcm] : []
+  if (!parts.length) return false
+  player.stop()
+  for (const p of parts) player.enqueueSegment(p)
+  return true
 }

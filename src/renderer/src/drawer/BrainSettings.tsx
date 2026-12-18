@@ -3,6 +3,8 @@ import type { LunaSettings, SecretName, VoiceState } from '@shared/types'
 import { LIVE_MODELS, PROVIDER_IDS, PROVIDERS, type ProviderId } from '@shared/providers'
 import { GROQ_VOICES, NEURAL_VOICES, VOICE_PRESETS, type NamedVoice } from '@shared/voices'
 import { Card, Section, Slider, Toggle, btn } from './ui'
+import { PcmPlayer, playTts } from '../voice/audio'
+import { toneParams } from '@shared/voiceTone'
 
 
 const input =
@@ -12,23 +14,27 @@ type Msg = { ok: boolean; text: string } | null
 
 const SAMPLE = "Hey! This is how I sound when I read things out to you."
 
-/** Plays 24 kHz PCM16 (base64) in the workspace, for Test read-aloud. */
-async function playPcm(b64: string): Promise<void> {
-  const bin = atob(b64)
-  const pcm = new Int16Array(bin.length >> 1)
-  for (let i = 0; i < pcm.length; i++) pcm[i] = (bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8)) << 16 >> 16
-  const ctx = new AudioContext({ sampleRate: 24000 })
-  const buf = ctx.createBuffer(1, pcm.length, 24000)
-  const ch = buf.getChannelData(0)
-  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768
-  const src = ctx.createBufferSource()
-  src.buffer = buf
-  src.connect(ctx.destination)
-  await new Promise<void>((res) => {
-    src.onended = () => res()
-    src.start()
-  })
-  await ctx.close()
+// Test read-aloud plays through the same player Luna uses: same EQ chain, fades and crossfades
+const testPlayer = new PcmPlayer()
+
+/** Installed Windows voices, cleaned up for the picker ("Microsoft Zira - English (United States)" -> "Zira"). */
+function useSystemVoices(): { name: string; label: string }[] {
+  const [list, setList] = useState<{ name: string; label: string }[]>([])
+  useEffect(() => {
+    const synth = window.speechSynthesis
+    if (!synth) return
+    const load = (): void =>
+      setList(
+        synth.getVoices().map((v) => ({
+          name: v.name,
+          label: `${v.name.replace(/^Microsoft\s+/, '').replace(/\s+-\s+.*$/, '').replace(/\s+Online \(Natural\)/, ' (natural)')} - ${v.lang}${v.localService ? '' : ' (online)'}`
+        }))
+      )
+    load()
+    synth.addEventListener('voiceschanged', load)
+    return () => synth.removeEventListener('voiceschanged', load)
+  }, [])
+  return list
 }
 
 function VoiceOptions({ voices }: { voices: NamedVoice[] }) {
@@ -138,6 +144,7 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
   const [extraVoices, setExtraVoices] = useState<string[]>([])
   const [sayMsg, setSayMsg] = useState<Msg>(null)
   const [models, setModels] = useState<string[]>([])
+  const sysVoices = useSystemVoices()
   const [customModel, setCustomModel] = useState(false)
   const preset = PROVIDERS[s.textProvider]
   const has = (n: SecretName): boolean => s.secretsSet.includes(n)
@@ -198,9 +205,10 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
     } else {
       const t0 = Date.now()
       const r = await window.luna.tts(SAMPLE)
-      if (r.ok && r.pcm) {
+      testPlayer.setTone(toneParams(s.voiceSoftness, s.voiceTreble, s.voicePace))
+      if (r.ok && playTts(testPlayer, r)) {
         setSayMsg({ ok: true, text: `Speaking (${Date.now() - t0}ms to generate)` })
-        await playPcm(r.pcm).catch(() => undefined)
+        while (testPlayer.playing) await new Promise((res) => setTimeout(res, 150))
       } else {
         setSayMsg({ ok: false, text: `${r.error ?? 'failed'}; playing the system voice instead` })
         window.luna.say(SAMPLE)
@@ -391,6 +399,36 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
             {(has('elevenlabs') || s.ttsProvider === 'elevenlabs') && <option value="elevenlabs">ElevenLabs (paid, your own voice ID)</option>}
             <option value="system">System voice (offline fallback)</option>
           </select>
+          {s.ttsProvider === 'gemini' && (
+            <div>
+              <div className="mb-1 text-xs text-zinc-400">Gemini voice (also Luna's Live voice)</div>
+              <select value={s.voice} onChange={(e) => patch({ voice: e.target.value })} className={input}>
+                {(['female', 'male'] as const).map((g) => (
+                  <optgroup key={g} label={g === 'female' ? 'Female' : 'Male'}>
+                    {VOICE_PRESETS.filter((v) => v.gender === g).map((v) => (
+                      <option key={v.name} value={v.name}>
+                        {v.name} - {v.feel}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </div>
+          )}
+          {s.ttsProvider === 'system' && (
+            <div>
+              <div className="mb-1 text-xs text-zinc-400">Windows voice</div>
+              <select value={s.systemVoice} onChange={(e) => patch({ systemVoice: e.target.value })} className={input}>
+                <option value="">Auto - best voice for your language</option>
+                {sysVoices.map((v) => (
+                  <option key={v.name} value={v.name}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+              <div className="mt-0.5 text-[11px] text-zinc-500">Offline. Speaking pace and Expressiveness set its rate and pitch.</div>
+            </div>
+          )}
           {s.ttsProvider === 'groq' && (
             <>
               <div>
