@@ -36,7 +36,8 @@ import { parseSearchTag, tavilySearch, wikipediaSearch, type WebResult } from '.
 import { initDocs } from './docs'
 import { initGifs } from './gifs'
 import { settingPatch } from '../shared/settingCommands'
-import { GEMINI_TTS_MODELS, azureTts, elevenTts, geminiTranscribe, geminiTts, groqTranscribe, groqTts, orpheusDirection } from '../ai/tts'
+import { GEMINI_TTS_MODELS, TtsError, azureTts, elevenTts, geminiTranscribe, geminiTts, groqTranscribe, groqTts, orpheusDirection } from '../ai/tts'
+import { Cooldown } from '../shared/voiceQuota'
 import { findVoice, pickNeuralVoice } from '../shared/voices'
 import { extractToolCalls, toolConfirmation, type TextToolCall } from '../ai/toolCallText'
 import { edgeProsody } from '../shared/voiceTone'
@@ -659,6 +660,84 @@ async function hygiene(): Promise<{ ok: boolean; processed?: number; error?: str
 // ---------- text chat via the unified brain ----------
 
 let mutedNoticeShown = false
+
+// ---------- speech to text: Whisper turbo -> Whisper v3 (separate Groq bucket) -> Gemini audio ----------
+
+// a 429 parks that Whisper model (Retry-After, else 20 s doubling up to 5 min): never retried right away
+const whisperCool: Record<string, Cooldown> = {
+  'whisper-large-v3-turbo': new Cooldown(20_000, 300_000),
+  'whisper-large-v3': new Cooldown(20_000, 300_000)
+}
+let sttNoticeAt = 0
+const orpheusCool = new Cooldown(30_000, 600_000)
+
+const neuralReady = (): boolean => !!settings.getSecret('azure') && !!settings.public().azureRegion
+
+/** Edge Neural (Azure Speech): voice follows the picked one, else language + Luna's gender; prosody from pace, expressiveness, mood. */
+async function neuralSpeak(text: string, mood?: string, extra = { rate: 1, pitch: 0 }): Promise<string> {
+  const s = settings.data
+  const voice = pickNeuralVoice(s.neuralVoice, detectLanguage(text), findVoice(s.voice)?.gender ?? 'female')
+  const pros = edgeProsody(s.voicePace, s.voiceExpressiveness, mood)
+  return azureTts(settings.getSecret('azure'), settings.public().azureRegion, text, voice, pros.rate * extra.rate, pros.pitchPct + extra.pitch)
+}
+
+async function geminiSpeak(text: string): Promise<string> {
+  const models = ttsModel ? [ttsModel, ...GEMINI_TTS_MODELS.filter((m) => m !== ttsModel)] : GEMINI_TTS_MODELS
+  const r = await geminiTts(settings.getSecret('gemini'), text, settings.data.voice, models)
+  ttsModel = r.model
+  return r.pcm
+}
+// minimum spacing between Whisper requests, so back-to-back clips never burst the per-minute limit
+let whisperAt = 0
+
+async function transcribeChain(buf: Buffer): Promise<{ ok: boolean; text?: string; engine?: string; error?: string; why?: string }> {
+  const errors: string[] = []
+  let limited = false
+  const groq = settings.getSecret('groq')
+  if (groq) {
+    for (const [model, cd] of Object.entries(whisperCool)) {
+      if (cd.active()) {
+        limited = true
+        continue
+      }
+      const wait = whisperAt + 1500 - Date.now()
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+      whisperAt = Date.now()
+      try {
+        const text = await groqTranscribe(groq, buf, fetch, model)
+        cd.clear()
+        return { ok: true, text, engine: `Groq ${model}` }
+      } catch (e) {
+        const err = e as TtsError
+        errors.push(err.message)
+        if (err.status === 429) {
+          limited = true
+          cd.hit()
+          if (err.retryAfter) cd.until = Math.max(cd.until, Date.now() + err.retryAfter * 1000)
+          continue
+        }
+        // a bad key or request fails the same way on the other model
+        if (err.status && err.status < 500) break
+      }
+    }
+  }
+  const gem = settings.getSecret('gemini')
+  if (gem && !quotaOut()) {
+    try {
+      return { ok: true, text: await geminiTranscribe(gem, GEMINI_FALLBACK[0], buf), engine: `Gemini ${GEMINI_FALLBACK[0]}` }
+    } catch (e) {
+      errors.push((e as Error).message)
+    }
+  }
+  const why = limited
+    ? gem
+      ? 'Groq Whisper is rate-limited and Gemini did not answer'
+      : 'Groq Whisper is rate-limited, add a Gemini key as backup'
+    : errors.length
+      ? errors[errors.length - 1].slice(0, 90)
+      : 'no Groq or Gemini key for speech'
+  return { ok: false, error: errors.join('; ') || why, why }
+}
 let lastMood: { mood?: string; at: number } = { at: 0 }
 
 // tools a text reply may run (Live-only flows and confirm_action stay out: approvals are the user's click)
@@ -839,28 +918,78 @@ function wireIpc(): void {
       // neural is the default, and the stand-in for Gemini TTS while the Gemini quota cools down
       // Luna's latest mood (from the reply being read) colours the delivery
       const mood = Date.now() - lastMood.at < 60_000 ? lastMood.mood : undefined
-      if (p === 'groq') return { ok: true, chunks: await groqTts(settings.getSecret('groq'), t, settings.data.groqVoice, orpheusDirection(mood, settings.data.voiceExpressiveness)) }
+      if (p === 'groq') {
+        // Orpheus busy (429), terms not accepted or down: Edge Neural, then Gemini TTS, so Luna still speaks
+        if (!orpheusCool.active()) {
+          try {
+            const chunks = await groqTts(settings.getSecret('groq'), t, settings.data.groqVoice, orpheusDirection(mood, settings.data.voiceExpressiveness))
+            orpheusCool.clear()
+            return { ok: true, chunks }
+          } catch (e) {
+            const err = e as TtsError
+            console.warn('[tts] Orpheus:', err.message)
+            if (err.status === 429) {
+              orpheusCool.hit()
+              if (err.retryAfter) orpheusCool.until = Math.max(orpheusCool.until, Date.now() + err.retryAfter * 1000)
+            }
+          }
+        }
+        if (neuralReady()) return { ok: true, pcm: await neuralSpeak(t, mood) }
+        if (settings.getSecret('gemini') && !quotaOut()) return { ok: true, pcm: await geminiSpeak(t) }
+        return { ok: false, error: 'Groq Orpheus unavailable: using the Windows voice' }
+      }
       if (p === 'neural' || (p === 'gemini' && quotaOut())) {
-        const key = settings.getSecret('azure')
-        const region = settings.public().azureRegion
-        if (!key || !region) return { ok: false, error: 'Edge Neural needs an Azure Speech key + region: using the Windows voice' }
-        const s = settings.data
-        const voice = pickNeuralVoice(s.neuralVoice, detectLanguage(t), findVoice(s.voice)?.gender ?? 'female')
-        const pros = edgeProsody(s.voicePace, s.voiceExpressiveness, mood)
-        return { ok: true, pcm: await azureTts(key, region, t, voice, pros.rate, pros.pitchPct) }
+        if (!neuralReady()) return { ok: false, error: 'Edge Neural needs an Azure Speech key + region: using the Windows voice' }
+        return { ok: true, pcm: await neuralSpeak(t, mood) }
       }
       if (settings.data.ttsProvider === 'elevenlabs') return { ok: true, pcm: await elevenTts(settings.getSecret('elevenlabs'), settings.data.elevenVoiceId, t) }
-      if (settings.data.ttsProvider === 'gemini') {
-        const models = ttsModel ? [ttsModel, ...GEMINI_TTS_MODELS.filter((m) => m !== ttsModel)] : GEMINI_TTS_MODELS
-        const r = await geminiTts(settings.getSecret('gemini'), t, settings.data.voice, models)
-        ttsModel = r.model
-        return { ok: true, pcm: r.pcm }
-      }
+      if (settings.data.ttsProvider === 'gemini') return { ok: true, pcm: await geminiSpeak(t) }
       return { ok: false, error: 'system voice selected' }
     } catch (e) {
       console.warn('[tts]', (e as Error).message)
       return { ok: false, error: (e as Error).message }
     }
+  })
+  // thinking hum: a soft human "hmm... mm-hmm" in Luna's own voice, made once per voice and kept on disk
+  const humMem = new Map<string, string>()
+  ipcMain.handle('tts:hum', async () => {
+    const s = settings.data
+    const voiceOf: Record<string, string> = { groq: s.groqVoice, neural: s.neuralVoice || s.voice, gemini: s.voice, elevenlabs: s.elevenVoiceId }
+    const key = `${s.ttsProvider}-${voiceOf[s.ttsProvider] ?? 'system'}`.replace(/[^\w.-]/g, '_')
+    const file = join(app.getPath('userData'), 'hum', `${key}.b64`)
+    if (humMem.has(key)) return { ok: true, pcm: humMem.get(key) }
+    try {
+      const pcm = fs.readFileSync(file, 'utf8')
+      humMem.set(key, pcm)
+      return { ok: true, pcm }
+    } catch {
+      // not made yet
+    }
+    const line = 'Hmmm... mm-hmm...'
+    const tries: [string, () => Promise<string>][] = []
+    if (settings.getSecret('groq') && !orpheusCool.active())
+      tries.push(['groq', async () => (await groqTts(settings.getSecret('groq'), line, s.groqVoice, 'softly'))[0]])
+    if (neuralReady()) tries.push(['neural', () => neuralSpeak(line, undefined, { rate: 0.82, pitch: -4 })])
+    if (settings.getSecret('gemini') && !quotaOut()) tries.push(['gemini', () => geminiSpeak(`Hum softly and thoughtfully, very quietly, like someone pondering: ${line}`)])
+    if (s.ttsProvider === 'elevenlabs' && settings.getSecret('elevenlabs')) tries.push(['elevenlabs', () => elevenTts(settings.getSecret('elevenlabs'), s.elevenVoiceId, line)])
+    // the selected provider first, then whichever other voice is available
+    tries.sort((a, b) => Number(b[0] === s.ttsProvider) - Number(a[0] === s.ttsProvider))
+    for (const [engine, make] of tries) {
+      try {
+        const pcm = await make()
+        if (!pcm) continue
+        humMem.set(key, pcm)
+        // only the selected voice's own hum is kept for good; a stand-in is re-made next launch
+        if (engine === s.ttsProvider) {
+          fs.mkdirSync(join(app.getPath('userData'), 'hum'), { recursive: true })
+          fs.writeFileSync(file, pcm)
+        }
+        return { ok: true, pcm }
+      } catch (e) {
+        console.warn('[hum]', engine, (e as Error).message)
+      }
+    }
+    return { ok: false }
   })
   // optional: newer API versions list prebuilt voices; the picker falls back to presets
   ipcMain.handle('voices:list', async () => {
@@ -909,37 +1038,16 @@ function wireIpc(): void {
   ipcMain.on('voice:quota', (_e, until: number) => {
     liveQuotaUntil = Number(until) || 0
   })
-  ipcMain.handle('stt:transcribe', async (_e, pcm: string) => {
-    const key = settings.getSecret('groq')
-    if (!key) return { ok: false, error: 'no Groq key' }
-    try {
-      return { ok: true, text: await groqTranscribe(key, Buffer.from(String(pcm), 'base64')) }
-    } catch (e) {
-      return { ok: false, error: (e as Error).message }
+  ipcMain.handle('stt:transcribe', async (_e, pcm: string, quiet?: boolean) => {
+    const r = await transcribeChain(Buffer.from(String(pcm), 'base64'))
+    // one crisp line in Chat (at most every 30 s), then the mic simply listens again
+    if (!r.ok && !quiet && Date.now() - sttNoticeAt > 30_000) {
+      sttNoticeAt = Date.now()
+      chat('system', `Voice: couldn't hear that (${r.why}). Still listening - try again.`)
     }
+    return r
   })
-  // chat voice note: Groq Whisper, else Gemini audio transcription (skipped while the Gemini quota cools down)
-  ipcMain.handle('stt:note', async (_e, pcm: string) => {
-    const buf = Buffer.from(String(pcm), 'base64')
-    const errors: string[] = []
-    const groq = settings.getSecret('groq')
-    if (groq) {
-      try {
-        return { ok: true, text: await groqTranscribe(groq, buf), engine: 'Groq Whisper' }
-      } catch (e) {
-        errors.push((e as Error).message)
-      }
-    }
-    const gem = settings.getSecret('gemini')
-    if (gem && !quotaOut()) {
-      try {
-        return { ok: true, text: await geminiTranscribe(gem, GEMINI_FALLBACK[0], buf), engine: 'Gemini' }
-      } catch (e) {
-        errors.push((e as Error).message)
-      }
-    }
-    return { ok: false, error: errors.join('; ') || 'no Groq or Gemini key for transcription' }
-  })
+  ipcMain.handle('stt:note', (_e, pcm: string) => transcribeChain(Buffer.from(String(pcm), 'base64')))
   ipcMain.handle('voice:fallbackTurn', async (_e, text: string) => {
     const t = String(text ?? '').slice(0, 2000)
     if (!t.trim()) return { ok: false, error: 'empty' }

@@ -375,9 +375,10 @@ export class LiveVoice {
       }
     }
     if (rms > 0.02) this.touch()
-    // thinking hum: the user stopped talking and no answer audio yet; their voice cancels it
+    // thinking hum: only once the user's turn has really ended (speech gate closed after its 1.5 s
+    // hangover) and no answer audio yet; any new speech cancels it
     if (this.awaiting && !playing) {
-      if (rms > 0.035) this.hum.end()
+      if (rms > 0.035 || this.gate.open) this.hum.end()
       else this.hum.begin()
     }
     const g = this.gate.push(pcm, rms)

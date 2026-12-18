@@ -7,7 +7,7 @@ import { WakeWord } from './voice/WakeWord'
 import { HandTracker } from './vision/HandTracker'
 import { handCommand, type HandCommand } from '@shared/handCommands'
 import { ScreenRecorder } from './screen/Recorder'
-import type { LunaSettings, ScreenState, VoiceStatus } from '@shared/types'
+import type { LunaSettings, ScreenState } from '@shared/types'
 import { gifBucket, type GifInfo, type GifMood, type PetVisual } from '@shared/gifs'
 import { GifScheduler } from '@pet/gifScheduler'
 import { AudioWave, type WaveLevels } from '@pet/AudioWave'
@@ -53,7 +53,6 @@ export function PetView(): React.JSX.Element {
   const behaviorRef = useRef<BehaviorEngine | null>(null)
   const voiceRef = useRef<LiveVoice | null>(null)
   const down = useRef<{ x: number; y: number; dragging: boolean } | null>(null)
-  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('off')
   const [scr, setScr] = useState<ScreenState>({ watching: false, recording: false, recordingStart: 0, agent: 'idle', agentTask: '' })
   const [now, setNow] = useState(Date.now())
   const [muted, setMutedState] = useState(false)
@@ -93,7 +92,6 @@ export function PetView(): React.JSX.Element {
         s.wake = wake.state
         s.wakeDetail = wake.detail
         luna.setVoiceState(s)
-        setVoiceStatus(s.status)
         b.setListening(s.status === 'listening' || s.status === 'speaking' || s.status === 'connecting')
         syncWake()
       },
@@ -150,6 +148,8 @@ export function PetView(): React.JSX.Element {
       // hot reload: a newly saved key or toggled wake word clears stale errors
       if (settings && (s.hasGeminiKey !== settings.hasGeminiKey || s.liveModel !== settings.liveModel)) voice.clearError()
       voice.hum.enabled = s.thinkingHum
+      // the hum is Luna's own read-aloud voice humming: fetch (or load from cache) when that voice changes
+      voice.hum.prime([s.ttsProvider, s.groqVoice, s.neuralVoice, s.voice, s.elevenVoiceId].join('|'))
       // live voice EQ: applies to the very next audio sample, Live and read-aloud alike
       voice.player.setTone(toneParams(s.voiceSoftness, s.voiceTreble, s.voicePace))
       Object.assign(systemVoicePrefs, { name: s.systemVoice }, systemProsody(s.voicePace, s.voiceExpressiveness))
@@ -398,7 +398,6 @@ export function PetView(): React.JSX.Element {
     resizing.current = null
   }
 
-  const live = voiceStatus === 'listening' || voiceStatus === 'speaking'
   const recSecs = Math.max(0, Math.floor((now - scr.recordingStart) / 1000))
   const gifOnly = visual === 'gifs' && layers.length > 0
   const gifShown = layers.some((l) => l.shown)
@@ -485,9 +484,6 @@ export function PetView(): React.JSX.Element {
           <span className="h-2 w-2 animate-pulse rounded-full bg-red-500 shadow-[0_0_6px_#ef4444]" />
           {String(Math.floor(recSecs / 60)).padStart(2, '0')}:{String(recSecs % 60).padStart(2, '0')}
         </div>
-      )}
-      {live && (
-        <div className="pointer-events-none absolute bottom-[3%] left-1/2 h-1.5 w-1.5 -translate-x-1/2 animate-pulse rounded-full bg-luna shadow-[0_0_8px_#5ae8ff]" />
       )}
     </div>
   )

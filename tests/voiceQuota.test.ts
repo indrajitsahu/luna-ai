@@ -66,12 +66,21 @@ describe('utterance cutter', () => {
     expect(out[0].length).toBe(1600 * 14)
     expect(out[0][0]).toBe(1)
   })
-  it('drops clicks shorter than 0.3 s', () => {
+  it('drops sounds shorter than 0.4 s', () => {
     const c = new UtteranceCutter()
     let got = 0
-    if (c.push(chunk(1), 0.1)) got++
+    for (let i = 0; i < 3; i++) if (c.push(chunk(1), 0.1)) got++
     for (let i = 0; i < 10; i++) if (c.push(chunk(0), 0)) got++
     expect(got).toBe(0)
+  })
+  it('ignores steady background noise above the fixed threshold', () => {
+    const c = new UtteranceCutter()
+    let got = 0
+    // a noisy room settles the floor; the same hum then never opens an utterance
+    for (let i = 0; i < 200; i++) if (c.push(chunk(0), 0.012)) got++
+    for (let i = 0; i < 40; i++) if (c.push(chunk(0), 0.02 + (i % 3) * 0.004)) got++
+    expect(got).toBe(0)
+    expect(c.floor).toBeGreaterThan(0.009)
   })
 })
 
@@ -112,5 +121,19 @@ describe('Groq Whisper upload', () => {
     expect(wav.readUInt32LE(24)).toBe(16000)
     expect(wav.readUInt32LE(40)).toBe(3200)
     expect(wav.length).toBe(3244)
+  })
+})
+
+describe('Groq Whisper rate limits', () => {
+  it('uses the asked model and reports 429 with Retry-After', async () => {
+    let model = ''
+    const f = (async (_u: string, init: RequestInit) => {
+      model = String((init.body as FormData).get('model'))
+      return new Response('{"error":{"message":"Rate limit reached"}}', { status: 429, headers: { 'retry-after': '7' } })
+    }) as unknown as typeof fetch
+    const err = await groqTranscribe('k', Buffer.alloc(3200), f, 'whisper-large-v3').catch((e) => e)
+    expect(model).toBe('whisper-large-v3')
+    expect(err.status).toBe(429)
+    expect(err.retryAfter).toBe(7)
   })
 })

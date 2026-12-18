@@ -221,11 +221,11 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
     setTesting('voice')
     setVoiceMsg({ ok: true, text: 'Checking Whisper and the text brain...' })
     const silence = btoa(String.fromCharCode(...new Uint8Array(8000)))
-    const [stt, llm] = await Promise.all([window.luna.transcribe(silence), window.luna.testRouter()])
-    const hear = stt.ok ? 'Groq Whisper ok' : has('groq') ? `Groq Whisper failed: ${String(stt.error)}` : 'no Groq key: offline English listener'
+    const [stt, llm] = await Promise.all([window.luna.transcribe(silence, true), window.luna.testRouter()])
+    const hear = stt.ok ? `hearing ok (${String(stt.engine)})` : `hearing failed: ${String(stt.error)}`
     setVoiceMsg(
       llm.ok
-        ? { ok: stt.ok || !has('groq'), text: `${hear}; brain ok (${String(llm.model)}, ${String(llm.ms)}ms)` }
+        ? { ok: stt.ok, text: `${hear}; brain ok (${String(llm.model)}, ${String(llm.ms)}ms)` }
         : { ok: false, text: `${hear}; brain failed: ${String(llm.error)}` }
     )
     setTesting('')

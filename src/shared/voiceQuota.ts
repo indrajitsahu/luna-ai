@@ -76,17 +76,23 @@ export class SpeechGate<T> {
   }
 }
 
-/** Cuts 100 ms PCM chunks into whole utterances (speech followed by ~0.8 s of quiet). */
+/**
+ * Cuts 100 ms PCM chunks into whole utterances (speech followed by ~0.8 s of quiet). Speech means
+ * energy well above the room's own noise floor for at least 400 ms: fans, clicks and keyboard
+ * noise never become a transcription request.
+ */
 export class UtteranceCutter {
   private buf: Int16Array[] = []
   private pre: Int16Array[] = []
   private quiet = 0
   private voiced = 0
+  /** running estimate of the background level, learned from quiet chunks */
+  floor = 0.004
 
   constructor(
     private threshold = 0.015,
     private endChunks = 8,
-    private minVoiced = 3,
+    private minVoiced = 4,
     private maxChunks = 150
   ) {}
 
@@ -95,7 +101,8 @@ export class UtteranceCutter {
   }
 
   push(pcm: Int16Array, rms: number): Int16Array | null {
-    const loud = rms > this.threshold
+    const loud = rms > Math.max(this.threshold, this.floor * 3)
+    if (!loud) this.floor += (Math.min(rms, 0.025) - this.floor) * 0.05
     if (!this.buf.length) {
       if (!loud) {
         this.pre.push(pcm)

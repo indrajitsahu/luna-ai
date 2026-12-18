@@ -75,7 +75,7 @@ export function AudioWave({ source, overGif, style }: { source: WaveLevels; over
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       ctx.clearRect(0, 0, w, h)
-      const mid = h * 0.55
+      const mid = h * 0.52
       const pad = w * 0.04
       const span = w - pad * 2
       const maxA = h * 0.4
@@ -151,7 +151,8 @@ export function AudioWave({ source, overGif, style }: { source: WaveLevels; over
           style={{ position: 'absolute', inset: 0, opacity: 0, background: 'linear-gradient(to top, rgba(255,255,255,0.78) 0%, rgba(255,255,255,0) 18%)' }}
         />
       )}
-      <canvas ref={ref} style={{ position: 'absolute', left: 0, bottom: '1%', width: '100%', height: '27%' }} />
+      {/* band centred ~10% up from the bottom edge, the same in EMO and GIF modes */}
+      <canvas ref={ref} style={{ position: 'absolute', left: 0, bottom: 0, width: '100%', height: '22%' }} />
     </div>
   )
 }

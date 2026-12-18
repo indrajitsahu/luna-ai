@@ -5,7 +5,16 @@
 export const GEMINI_TTS_MODELS = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-preview-tts']
 const API = 'https://generativelanguage.googleapis.com/v1beta/models'
 
-export class TtsError extends Error {}
+export class TtsError extends Error {
+  constructor(
+    message: string,
+    readonly status = 0,
+    /** seconds the server asked us to wait (Retry-After), 0 if not given */
+    readonly retryAfter = 0
+  ) {
+    super(message)
+  }
+}
 
 export async function geminiTts(
   apiKey: string,
@@ -82,11 +91,11 @@ export function pcm16Wav(pcm: Buffer): Buffer<ArrayBuffer> {
 }
 
 /** Speech to text through Groq's free Whisper (any language), 16 kHz mono PCM16 in. */
-export async function groqTranscribe(apiKey: string, pcm: Buffer, fetchImpl: typeof fetch = fetch): Promise<string> {
+export async function groqTranscribe(apiKey: string, pcm: Buffer, fetchImpl: typeof fetch = fetch, model = 'whisper-large-v3-turbo'): Promise<string> {
   const wav = pcm16Wav(pcm)
   const form = new FormData()
   form.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav')
-  form.append('model', 'whisper-large-v3-turbo')
+  form.append('model', model)
   form.append('response_format', 'json')
   const r = await fetchImpl('https://api.groq.com/openai/v1/audio/transcriptions', {
     method: 'POST',
@@ -94,7 +103,8 @@ export async function groqTranscribe(apiKey: string, pcm: Buffer, fetchImpl: typ
     body: form,
     signal: AbortSignal.timeout(60_000)
   })
-  if (!r.ok) throw new TtsError(`Groq Whisper HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 160)}`)
+  if (!r.ok)
+    throw new TtsError(`Groq Whisper HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 160)}`, r.status, Number(r.headers?.get('retry-after')) || 0)
   return String(((await r.json()) as { text?: string }).text ?? '').trim()
 }
 
@@ -216,7 +226,7 @@ export async function groqTts(apiKey: string, text: string, voice: string, direc
       const body = await r.text().catch(() => '')
       if (/terms acceptance/i.test(body))
         throw new TtsError('Groq Orpheus needs a one-time terms acceptance on your Groq account: open console.groq.com > Playground, pick canopylabs/orpheus-v1-english and accept its terms')
-      throw new TtsError(`Groq TTS HTTP ${r.status}: ${body.slice(0, 160)}`)
+      throw new TtsError(`Groq TTS HTTP ${r.status}: ${body.slice(0, 160)}`, r.status, Number(r.headers?.get('retry-after')) || 0)
     }
     parts.push(wavToPcm24k(Buffer.from(await r.arrayBuffer())).toString('base64'))
   }
