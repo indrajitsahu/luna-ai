@@ -84,6 +84,10 @@ export class BehaviorEngine {
 
   // ---------- gesture plumbing ----------
 
+  get petting(): boolean {
+    return this.rub > 0.5
+  }
+
   get gestureName(): string | null {
     return this.running?.name ?? null
   }
@@ -598,7 +602,13 @@ export class BehaviorEngine {
   setListening(on: boolean): void {
     if (this.state === 'sleep') return
     if (on) {
-      if (this.state !== 'focus') this.play('focusSnap', P_TEST)
+      // talking to her interrupts any play, even dizzy or system gestures
+      if (this.state !== 'focus') {
+        this.endGesture()
+        if (this.state === 'dizzy') this.state = 'idle'
+        this.anger = 0
+        this.play('focusSnap', P_SYSTEM)
+      }
       this.state = 'focus'
       this.focusUntil = Number.POSITIVE_INFINITY
     } else if (this.state === 'focus') {

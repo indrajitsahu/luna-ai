@@ -1,11 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
-import { FaceEngine } from '@pet/FaceEngine'
+import { FaceEngine, HEAD_H, HEAD_R, HEAD_W } from '@pet/FaceEngine'
 import { BehaviorEngine } from '@pet/BehaviorEngine'
 import { LiveVoice } from './voice/LiveVoice'
 import { WakeWord } from './voice/WakeWord'
 import { HandTracker } from './vision/HandTracker'
 import { ScreenRecorder } from './screen/Recorder'
 import type { LunaSettings, ScreenState, VoiceStatus } from '@shared/types'
+import { gifBucket, pickGif, type GifInfo, type GifMood, type PetVisual } from '@shared/gifs'
+
+const FADE_MS = 380
+const MIN_GIF_MS = 3500
+
+// the GIF layer sits exactly over the visor drawn by FaceEngine
+const VISOR: React.CSSProperties = {
+  left: `${(0.5 - HEAD_W / 2) * 100}%`,
+  top: `${(0.52 - HEAD_H / 2) * 100}%`,
+  width: `${HEAD_W * 100}%`,
+  height: `${HEAD_H * 100}%`,
+  borderRadius: `${(HEAD_R / HEAD_W) * 100}% / ${(HEAD_R / HEAD_H) * 100}%`
+}
 
 interface BatteryManagerLike {
   level: number
@@ -38,6 +51,14 @@ export function PetView(): React.JSX.Element {
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('off')
   const [scr, setScr] = useState<ScreenState>({ watching: false, recording: false, recordingStart: 0, agent: 'idle', agentTask: '' })
   const [now, setNow] = useState(Date.now())
+  const [muted, setMutedState] = useState(false)
+  const [edgeResize, setEdgeResize] = useState(false)
+  const [visual, setVisual] = useState<PetVisual>('hybrid')
+  // one GIF at a time: src is only set while it is (or is fading) on screen
+  const [gif, setGif] = useState<{ src: string | null; shown: boolean }>({ src: null, shown: false })
+  const sizeRef = useRef(280)
+  const playRef = useRef<{ until: number; mood: GifMood | null }>({ until: 0, mood: null })
+  const resizing = useRef<{ x: number; y: number; size: number } | null>(null)
 
   useEffect(() => {
     const luna = window.luna
@@ -50,6 +71,8 @@ export function PetView(): React.JSX.Element {
     window.speechSynthesis?.getVoices()
 
     let settings: LunaSettings | null = null
+    let gifs: GifInfo[] = []
+    let gifDir: string | null = null
     const wake = new WakeWord()
     let hands: HandTracker | null = null
     const recorder = new ScreenRecorder()
@@ -105,6 +128,14 @@ export function PetView(): React.JSX.Element {
       if (settings && s.wakeWord && !settings.wakeWord && wake.state === 'error') wake.reset()
       if (!s.wakeWord && wake.state === 'error') wake.reset()
       settings = s
+      setMutedState(s.muted)
+      setEdgeResize(s.edgeResize)
+      setVisual(s.petVisual)
+      if (s.gifDir !== gifDir) {
+        gifDir = s.gifDir
+        void luna.listGifs().then((l) => (gifs = l))
+      }
+      sizeRef.current = s.size
       b.setRoaming(s.roaming)
       b.setMuted(s.muted)
       if (s.muted && !wasMuted) {
@@ -167,6 +198,53 @@ export function PetView(): React.JSX.Element {
       b.attachDeviceMotion()
     ]
 
+    // ---------- EMO eyes <-> GIF director ----------
+    let cur: { url: string; mood: GifMood; at: number } | null = null
+    let fadeTimer = 0
+    let nextPlay = performance.now() + 25_000 + Math.random() * 30_000
+    const showGif = (g: GifInfo | null): void => {
+      window.clearTimeout(fadeTimer)
+      if (!g) {
+        setGif((v) => ({ ...v, shown: false }))
+        fadeTimer = window.setTimeout(() => setGif({ src: null, shown: false }), FADE_MS)
+        return
+      }
+      // fade the old one out first so only one GIF is ever decoded
+      setGif((v) => ({ ...v, shown: false }))
+      fadeTimer = window.setTimeout(() => setGif({ src: g.url, shown: false }), cur ? FADE_MS : 0)
+    }
+    const director = window.setInterval(() => {
+      const mode = settings?.petVisual ?? 'hybrid'
+      const t = performance.now()
+      const voiceOn = voice.status === 'connecting' || voice.status === 'listening' || voice.status === 'speaking'
+      let want = gifs.length
+        ? gifBucket({ state: b.state, mood: b.gestureMood ?? b.baseMood(), gesture: b.gestureName, anger: b.anger, petting: b.petting, voice: voiceOn }, mode)
+        : null
+      // hybrid idle play: now and then she wanders off into a little GIF activity
+      const play = playRef.current
+      if (voiceOn || b.state !== 'idle') play.until = 0
+      if (mode === 'hybrid' && !want && !voiceOn && b.state === 'idle' && !b.gestureName && t > nextPlay && gifs.length) {
+        const moods: GifMood[] = ['play', 'eat', 'calm', 'idle', 'happy']
+        play.mood = moods[Math.floor(Math.random() * moods.length)]
+        play.until = t + 7000 + Math.random() * 5000
+        nextPlay = t + 40_000 + Math.random() * 50_000
+      }
+      if (!want && t < play.until) want = play.mood
+      if (!want) {
+        // talking interrupts immediately; otherwise let the GIF breathe a little
+        if (cur && (voiceOn || mode === 'eyes' || t - cur.at > MIN_GIF_MS)) {
+          cur = null
+          showGif(null)
+        }
+        return
+      }
+      if (cur && (cur.mood === want || t - cur.at < MIN_GIF_MS)) return
+      const g = pickGif(gifs, want, cur?.url)
+      if (!g) return
+      showGif(g)
+      cur = { url: g.url, mood: want, at: t }
+    }, 200)
+
     const ro = new ResizeObserver(() => face.resize())
     ro.observe(canvas)
 
@@ -178,6 +256,8 @@ export function PetView(): React.JSX.Element {
       offs.forEach((off) => off())
       ro.disconnect()
       window.clearInterval(ampTimer)
+      window.clearInterval(director)
+      window.clearTimeout(fadeTimer)
       voice.stop()
       wake.stop()
       hands?.stop()
@@ -190,6 +270,7 @@ export function PetView(): React.JSX.Element {
 
   const onPointerDown = (e: React.PointerEvent): void => {
     if (e.button !== 0) return
+    playRef.current.until = 0
     e.currentTarget.setPointerCapture(e.pointerId)
     down.current = { x: e.screenX, y: e.screenY, dragging: false }
     window.luna.dragStart()
@@ -226,12 +307,6 @@ export function PetView(): React.JSX.Element {
     if (e.ctrlKey) window.luna.resizeBy(e.deltaY < 0 ? 20 : -20)
   }
 
-  const talk = (): void => {
-    const v = voiceRef.current
-    if (!v) return
-    if (v.live || v.status === 'connecting') v.stop()
-    else void v.start('click')
-  }
 
   useEffect(() => {
     if (!scr.recording) return
@@ -239,43 +314,94 @@ export function PetView(): React.JSX.Element {
     return () => window.clearInterval(id)
   }, [scr.recording])
 
+  const onResizeDown = (e: React.PointerEvent): void => {
+    e.stopPropagation()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    resizing.current = { x: e.screenX, y: e.screenY, size: sizeRef.current }
+  }
+  const onResizeMove = (e: React.PointerEvent): void => {
+    const r = resizing.current
+    if (!r) return
+    // the window grows around its centre, so the corner moves half as far as the size changes
+    const d = Math.max(e.screenX - r.x, e.screenY - r.y) * 2
+    window.luna.resizeTo(Math.round((r.size + d) / 10) * 10)
+  }
+  const onResizeUp = (): void => {
+    resizing.current = null
+  }
+
   const live = voiceStatus === 'listening' || voiceStatus === 'speaking'
   const recSecs = Math.max(0, Math.floor((now - scr.recordingStart) / 1000))
+  const gifOnly = visual === 'gifs' && !!gif.src
+  const eyesHidden = gif.shown || gifOnly
   const btn =
-    'absolute grid h-7 w-7 place-items-center rounded-full border border-white/15 bg-black/70 text-white/70 transition-opacity duration-200 hover:text-luna'
+    'absolute bottom-[5%] grid h-7 w-7 place-items-center rounded-full border border-white/10 bg-black/75 opacity-0 transition-opacity duration-300 group-hover:opacity-100'
 
   return (
-    <div className="group relative h-full w-full">
+    <div className="group relative h-full w-full" onContextMenu={(e) => (e.preventDefault(), window.luna.petMenu())}>
       <canvas
         ref={canvasRef}
         className="block h-full w-full cursor-grab active:cursor-grabbing"
+        style={{ opacity: eyesHidden ? 0 : 1, transform: `scale(${eyesHidden ? 0.96 : 1})`, transition: `opacity ${FADE_MS}ms ease, transform ${FADE_MS}ms ease` }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onWheel={onWheel}
       />
+      {gif.src && (
+        <img
+          src={gif.src}
+          alt=""
+          draggable={false}
+          onLoad={() => setGif((v) => ({ ...v, shown: true }))}
+          className="pointer-events-none absolute object-contain"
+          style={{
+            ...VISOR,
+            background: '#ffdfa9',
+            border: '1px solid rgba(255,255,255,0.08)',
+            opacity: gif.shown ? 1 : 0,
+            transform: `scale(${gif.shown ? 1 : 1.05})`,
+            transition: `opacity ${FADE_MS}ms ease, transform ${FADE_MS}ms ease`
+          }}
+        />
+      )}
       <button
-        title="Open workspace"
+        title={muted ? 'Unmute' : 'Mute'}
         onPointerDown={(e) => e.stopPropagation()}
-        onClick={() => window.luna.toggleDrawer()}
-        className={`${btn} right-[9%] top-[9%] opacity-0 group-hover:opacity-100`}
+        onClick={() => window.luna.setSettings({ muted: !muted })}
+        className={`${btn} left-[14%] ${muted ? 'text-red-500' : 'text-[#3b9bff]'}`}
       >
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-          <path d="M4 6h16M4 12h16M4 18h10" strokeLinecap="round" />
-        </svg>
-      </button>
-      <button
-        title={live ? 'Stop talking' : 'Click to talk (Alt+Space)'}
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={talk}
-        className={`${btn} left-[9%] top-[9%] ${live || voiceStatus === 'connecting' ? 'border-luna/60 text-luna opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
           <rect x="9" y="3" width="6" height="11" rx="3" />
           <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+          {muted && <path d="M4 4l16 16" strokeWidth="2.6" />}
         </svg>
       </button>
+      <button
+        title="Open workspace (right-click for more)"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={() => window.luna.toggleDrawer()}
+        className={`${btn} right-[14%] text-white/75 hover:text-white`}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+          <path d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+      </button>
+      {edgeResize && (
+        <div
+          title="Drag to resize"
+          onPointerDown={onResizeDown}
+          onPointerMove={onResizeMove}
+          onPointerUp={onResizeUp}
+          onPointerCancel={onResizeUp}
+          className="absolute bottom-0 right-0 h-5 w-5 cursor-nwse-resize opacity-0 transition-opacity duration-300 group-hover:opacity-100"
+        >
+          <svg width="20" height="20" viewBox="0 0 20 20" stroke="rgba(255,255,255,0.55)" strokeWidth="1.5" strokeLinecap="round">
+            <path d="M17 9l-8 8M17 13l-4 4" />
+          </svg>
+        </div>
+      )}
       {scr.watching && (
         <div className="watch-ring pointer-events-none absolute left-1/2 top-[45%] h-[46%] w-[78%] rounded-[50%] border-2 border-luna/80 shadow-[0_0_18px_#5ae8ff,inset_0_0_18px_#5ae8ff55]" />
       )}
@@ -286,7 +412,7 @@ export function PetView(): React.JSX.Element {
         </div>
       )}
       {live && (
-        <div className="pointer-events-none absolute bottom-[7%] left-1/2 h-1.5 w-1.5 -translate-x-1/2 animate-pulse rounded-full bg-luna shadow-[0_0_8px_#5ae8ff]" />
+        <div className="pointer-events-none absolute bottom-[3%] left-1/2 h-1.5 w-1.5 -translate-x-1/2 animate-pulse rounded-full bg-luna shadow-[0_0_8px_#5ae8ff]" />
       )}
     </div>
   )

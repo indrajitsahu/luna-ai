@@ -10,3 +10,8 @@ luna-secrets.json
 release
 src/renderer/public/mediapipe/
 .probe/
+
+# third-party art packs: bundled into local builds, never pushed to the public repo
+Peach & Goma GIF Collection/
+assets/gifs/*
+!assets/gifs/.gitkeep

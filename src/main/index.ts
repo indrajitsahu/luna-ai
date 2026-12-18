@@ -28,6 +28,7 @@ import { brainChat, brainTest, type BrainConfig, type BrainOptions, type ChatFn 
 import { probeLive } from '../ai/liveProbe'
 import { liveModelChain } from '../shared/providers'
 import { initDocs } from './docs'
+import { initGifs } from './gifs'
 import { CHAT_MOODS, parseChatReply } from '../ai/chatReply'
 import { personaPrompt } from '../ai/prompts'
 import { TOOL_DECLARATIONS } from '../tools/definitions'
@@ -40,7 +41,8 @@ const VOSK_URL = `https://ccoreilly.github.io/vosk-browser/models/${VOSK_MODEL}`
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'luna-model', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
-  { scheme: 'luna-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
+  { scheme: 'luna-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+  { scheme: 'luna-gif', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
 ])
 
 let pet: BrowserWindow | null = null
@@ -430,6 +432,60 @@ function setMuted(m: boolean): void {
   broadcastSettings()
 }
 
+function showPetMenu(): void {
+  if (!pet) return
+  const d = settings.data
+  const patch = (p: Partial<LunaSettings>): void => {
+    settings.patch(p)
+    broadcastSettings()
+  }
+  const sizes: [string, number][] = [
+    ['Small (180px)', 180],
+    ['Medium (240px)', 240],
+    ['Large (320px)', 320],
+    ['Extra Large (400px)', 400]
+  ]
+  const modes: [string, LunaSettings['petVisual']][] = [
+    ['Hybrid (EMO Eyes + GIFs)', 'hybrid'],
+    ['EMO Eyes Only', 'eyes'],
+    ['GIFs Only', 'gifs']
+  ]
+  Menu.buildFromTemplate([
+    { label: 'Talk (Alt+Space)', click: hotkeyTalk },
+    {
+      label: 'Resize',
+      submenu: [
+        ...sizes.map(([label, s]) => ({
+          label,
+          type: 'radio' as const,
+          checked: d.size === s,
+          click: () => {
+            resizeTo(s)
+            broadcastSettings()
+          }
+        })),
+        { type: 'separator' },
+        { label: 'Drag-edge resize', type: 'checkbox', checked: d.edgeResize, click: (i) => patch({ edgeResize: i.checked }) }
+      ]
+    },
+    { label: d.muted ? 'Unmute' : 'Mute', click: () => setMuted(!d.muted) },
+    {
+      label: 'Visual Mode',
+      submenu: modes.map(([label, m]) => ({ label, type: 'radio' as const, checked: d.petVisual === m, click: () => patch({ petVisual: m }) }))
+    },
+    { label: 'Open Workspace', click: () => showDrawer() },
+    { label: 'Reset Position', click: resetPosition },
+    { type: 'separator' },
+    {
+      label: 'Quit',
+      click: () => {
+        quitting = true
+        app.quit()
+      }
+    }
+  ]).popup({ window: pet })
+}
+
 function buildTrayMenu(): void {
   if (!tray) return
   tray.setContextMenu(
@@ -626,6 +682,11 @@ function wireIpc(): void {
     resizeTo(settings.data.size + d)
     broadcastSettings()
   })
+  ipcMain.on('pet:resize-to', (_e, s: number) => {
+    resizeTo(s)
+    broadcastSettings()
+  })
+  ipcMain.on('pet:menu', showPetMenu)
   ipcMain.on('pet:trigger', (_e, action: string) => pet?.webContents.send('trigger', action))
   ipcMain.on('pet:say', (_e, text: string) => pet?.webContents.send('say', text))
   ipcMain.on('pet:busy', (_e, busy: boolean) => setBusy('pet', busy))
@@ -750,6 +811,7 @@ if (!app.requestSingleInstanceLock()) {
       return net.fetch(pathToFileURL(file).toString())
     })
 
+    initGifs(() => settings.data.gifDir)
     wireIpc()
     initStudio({
       tools,

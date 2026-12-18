@@ -6,6 +6,9 @@ export interface LunaSettings {
   muted: boolean
   roaming: boolean
   size: number
+  petVisual: import('./gifs').PetVisual
+  gifDir: string
+  edgeResize: boolean
   userName: string
   city: string
   liveModel: string
@@ -142,6 +145,9 @@ export interface LunaApi {
   setBusy(busy: boolean): void
   hop(dx: number, dy: number, ms: number): void
   resizeBy(delta: number): void
+  resizeTo(size: number): void
+  petMenu(): void
+  listGifs(): Promise<import('./gifs').GifInfo[]>
   onCursor(cb: (c: CursorInfo) => void): () => void
   onPulse(cb: (p: SystemPulse) => void): () => void
   onKill(cb: () => void): () => void

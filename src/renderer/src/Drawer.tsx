@@ -379,6 +379,26 @@ function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch
         <Toggle label="Mute / Sleep" hint="Cuts the mic and puts Luna to sleep (Alt+Shift+M)" on={s.muted} set={(v) => patch({ muted: v })} />
         <Toggle label="Desktop Roaming" hint="Let Luna hop around on her own" on={s.roaming} set={(v) => patch({ roaming: v })} />
         <Slider label="Size" value={s.size} min={160} max={520} step={10} set={(v) => patch({ size: v })} hint="Ctrl + scroll over Luna also resizes" />
+        <Toggle label="Drag-edge resize" hint="Shows a resize grip on Luna's corner when you hover" on={s.edgeResize} set={(v) => patch({ edgeResize: v })} />
+        <label className="flex items-center justify-between gap-3 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2.5 text-sm">
+          <span>Visual mode</span>
+          <select
+            value={s.petVisual}
+            onChange={(e) => patch({ petVisual: e.target.value as LunaSettings['petVisual'] })}
+            className="rounded-md border border-white/10 bg-black/60 px-2 py-1 text-xs"
+          >
+            <option value="hybrid">Hybrid (EMO Eyes + GIFs)</option>
+            <option value="eyes">EMO Eyes Only</option>
+            <option value="gifs">GIFs Only</option>
+          </select>
+        </label>
+        <LazyField
+          label="Extra GIF folder"
+          value={s.gifDir}
+          commit={(v) => patch({ gifDir: v })}
+          placeholder="C:\Users\you\Luna\gifs (default)"
+          hint="GIFs here are sorted by filename keywords: happy, sleep, eat, love, angry, dizzy, calm, play"
+        />
         <LazyField label="Your name" value={s.userName} commit={(v) => patch({ userName: v })} />
         <LazyField label="Home city (weather)" value={s.city} commit={(v) => patch({ city: v })} placeholder="e.g. Bengaluru" />
       </Section>

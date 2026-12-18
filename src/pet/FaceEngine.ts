@@ -62,6 +62,11 @@ const SPRING_CFG: Partial<Record<Key, [number, number]>> = {
 
 const clamp = (v: number, a: number, b: number): number => Math.min(b, Math.max(a, v))
 
+/** Visor size as a fraction of the window; the GIF layer in PetView uses the same box. */
+export const HEAD_W = 0.8
+export const HEAD_H = 0.72
+export const HEAD_R = 0.26
+
 export class FaceEngine {
   readonly particles = new ParticleSystem()
   firefly = { x: 0.5, y: 0.3, a: 0 }
@@ -220,30 +225,19 @@ export class FaceEngine {
 
   private drawHead(rgb: string, glow: number): void {
     const { ctx, S } = this
-    const w = 0.8 * S
-    const h = 0.72 * S
+    // no robot shell: just the glossy OLED visor with a barely visible 1px edge
+    const vw = HEAD_W * S
+    const vh = HEAD_H * S
     ctx.save()
-    // shell
-    ctx.shadowColor = `rgba(${rgb},${0.22 * Math.min(1.5, glow)})`
-    ctx.shadowBlur = 0.06 * S
-    const shell = ctx.createLinearGradient(0, -h / 2, 0, h / 2)
-    shell.addColorStop(0, '#2a2c33')
-    shell.addColorStop(0.5, '#15161b')
-    shell.addColorStop(1, '#0b0c10')
-    ctx.fillStyle = shell
-    ctx.beginPath()
-    ctx.roundRect(-w / 2, -h / 2, w, h, 0.3 * S)
-    ctx.fill()
-    ctx.shadowBlur = 0
-    // pitch-black glossy OLED visor
-    const vw = w * 0.86
-    const vh = h * 0.8
+    ctx.shadowColor = `rgba(${rgb},${0.18 * Math.min(1.5, glow)})`
+    ctx.shadowBlur = 0.05 * S
     ctx.fillStyle = '#050608'
     ctx.beginPath()
-    ctx.roundRect(-vw / 2, -vh / 2, vw, vh, 0.24 * S)
+    ctx.roundRect(-vw / 2, -vh / 2, vw, vh, HEAD_R * S)
     ctx.fill()
-    ctx.lineWidth = Math.max(1, 0.006 * S)
-    ctx.strokeStyle = 'rgba(255,255,255,0.07)'
+    ctx.shadowBlur = 0
+    ctx.lineWidth = 1
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)'
     ctx.stroke()
     // soft inner glow from the eyes on the glass
     const inner = ctx.createRadialGradient(0, -0.02 * S, 0, 0, -0.02 * S, vw * 0.55)
@@ -252,15 +246,13 @@ export class FaceEngine {
     ctx.fillStyle = inner
     ctx.fill()
     // glass reflection
-    ctx.save()
     ctx.clip()
     const gloss = ctx.createLinearGradient(-vw / 2, -vh / 2, vw * 0.1, vh * 0.1)
-    gloss.addColorStop(0, 'rgba(255,255,255,0.09)')
-    gloss.addColorStop(0.45, 'rgba(255,255,255,0.025)')
+    gloss.addColorStop(0, 'rgba(255,255,255,0.07)')
+    gloss.addColorStop(0.45, 'rgba(255,255,255,0.02)')
     gloss.addColorStop(0.46, 'rgba(255,255,255,0)')
     ctx.fillStyle = gloss
     ctx.fillRect(-vw / 2, -vh / 2, vw, vh)
-    ctx.restore()
     ctx.restore()
   }
 

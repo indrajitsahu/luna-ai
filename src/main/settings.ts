@@ -12,6 +12,9 @@ const DEFAULTS: Stored = {
   muted: false,
   roaming: true,
   size: 280,
+  petVisual: 'hybrid',
+  gifDir: '',
+  edgeResize: false,
   userName: '',
   city: '',
   liveModel: LIVE_MODELS[0],
@@ -88,6 +91,7 @@ class SettingsStore {
       const v = p[k]
       if (v === undefined || typeof v !== typeof DEFAULTS[k as keyof Stored]) continue
       if (k === 'textProvider' && !((v as string) in PROVIDERS)) continue
+      if (k === 'petVisual' && !['hybrid', 'eyes', 'gifs'].includes(v as string)) continue
       ;(this.data as unknown as Record<string, unknown>)[k] = v
     }
     this.data.size = Math.min(520, Math.max(160, Math.round(this.data.size)))

@@ -70,6 +70,16 @@
       "createDesktopShortcut": true,
       "shortcutName": "Luna",
       "runAfterFinish": true
-    }
+    },
+    "extraResources": [
+      {
+        "from": "assets/gifs",
+        "to": "gifs",
+        "filter": [
+          "**/*.gif",
+          "**/*.webp"
+        ]
+      }
+    ]
   }
 }

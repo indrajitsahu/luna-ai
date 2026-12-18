@@ -162,3 +162,41 @@ describe('docs helpers', () => {
     expect(slugTitle('???')).toBe('untitled')
   })
 })
+
+describe('gif buckets', async () => {
+  const { gifMood, gifBucket, pickGif } = await import('../src/shared/gifs')
+  const base = { state: 'idle', mood: 'calm', gesture: null, anger: 0, petting: false, voice: false }
+  it('sorts filenames by keyword', () => {
+    expect(gifMood('09-peach-&-goma-emojis-heart broke.gif')).toBe('sad')
+    expect(gifMood('peach-goma-kissing-bed-love.gif')).toBe('love')
+    expect(gifMood('peach-cat-fall-asleep-laptop.gif')).toBe('sleep')
+    expect(gifMood('peach-goma-cat-eating-popcorn.gif')).toBe('eat')
+    expect(gifMood('peach-cat-blooming-lotus-flower.gif')).toBe('calm')
+    expect(gifMood('goma-spin-round-peach-cat.gif')).toBe('sick')
+    expect(gifMood('31-peach-&-goma-emojis-happy jumping.gif')).toBe('happy')
+    expect(gifMood('14-peach-&-goma-emojis-whatever look.gif')).toBe('idle')
+  })
+  it('voice always wins with eyes in hybrid mode', () => {
+    expect(gifBucket({ ...base, state: 'sleep', voice: true }, 'hybrid')).toBeNull()
+    expect(gifBucket({ ...base, voice: true }, 'gifs')).toBe('idle')
+    expect(gifBucket({ ...base, state: 'sleep' }, 'eyes')).toBeNull()
+  })
+  it('maps states and emotions', () => {
+    expect(gifBucket({ ...base, state: 'sleep' }, 'hybrid')).toBe('sleep')
+    expect(gifBucket({ ...base, state: 'dizzy' }, 'hybrid')).toBe('sick')
+    expect(gifBucket({ ...base, petting: true }, 'hybrid')).toBe('love')
+    expect(gifBucket({ ...base, anger: 0.6 }, 'hybrid')).toBe('angry')
+    expect(gifBucket({ ...base, gesture: 'emotion:excited' }, 'hybrid')).toBe('happy')
+    expect(gifBucket({ ...base, gesture: 'starEyes' }, 'hybrid')).toBeNull()
+    expect(gifBucket(base, 'gifs')).toBe('idle')
+  })
+  it('picks from the bucket, falling back to idle', () => {
+    const list = [
+      { name: 'a', mood: 'idle' as const, url: 'u1' },
+      { name: 'b', mood: 'happy' as const, url: 'u2' }
+    ]
+    expect(pickGif(list, 'happy')?.url).toBe('u2')
+    expect(pickGif(list, 'eat')?.url).toBe('u1')
+    expect(pickGif([], 'eat')).toBeNull()
+  })
+})
