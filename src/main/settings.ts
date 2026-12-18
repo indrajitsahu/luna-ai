@@ -29,6 +29,9 @@ const DEFAULTS: Stored = {
   dryRun: true,
   agentMaxSteps: 15,
   agentPlanner: 'gemini',
+  agentModel: 'gemini-3.5-flash',
+  recordMic: true,
+  recordSystemAudio: true,
   privacyKeywords: DEFAULT_PRIVACY
 }
 

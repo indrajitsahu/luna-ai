@@ -77,6 +77,24 @@ const api: LunaApi = {
     },
     setHandMode: (m) => ipcRenderer.send('studio:hand-mode:set', m),
     closeStudio: () => ipcRenderer.send('studio:close')
+  },
+  screen: {
+    getState: () => ipcRenderer.invoke('screen:state'),
+    onState: (cb) => on('screen:state', cb),
+    watch: (v) => ipcRenderer.invoke('screen:watch', v),
+    onFrame: (cb) => on('screen:frame', cb),
+    toggleRecording: () => ipcRenderer.invoke('rec:toggle'),
+    listRecordings: () => ipcRenderer.invoke('rec:list'),
+    analyzeRecording: (name, mode, frames) => ipcRenderer.invoke('rec:analyze', name, mode, frames),
+    onRecStart: (cb) => on('rec:start', cb),
+    onRecStop: (cb) => on('rec:stop', cb),
+    recChunk: (buf) => ipcRenderer.send('rec:chunk', buf),
+    recDone: () => ipcRenderer.send('rec:done'),
+    recError: (msg) => ipcRenderer.send('rec:error', msg),
+    runAgent: (task) => ipcRenderer.invoke('agent:run', task),
+    stopAgent: () => ipcRenderer.send('agent:stop'),
+    resumeAgent: () => ipcRenderer.send('agent:resume'),
+    onOverlay: (cb) => on('agent:overlay', cb)
   }
 }
 

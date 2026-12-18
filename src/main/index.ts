@@ -20,6 +20,7 @@ import { pathToFileURL } from 'node:url'
 import { settings } from './settings'
 import { ToolHost } from './tools'
 import { initStudio } from './studio'
+import { initScreen } from './screen'
 import { MemoryStore, today } from '../memory/store'
 import { runHygiene } from '../memory/hygiene'
 import { routerChat, routerModels, type RouterConfig } from '../ai/routerClient'
@@ -33,7 +34,8 @@ const VOSK_MODEL = 'vosk-model-small-en-us-0.15.tar.gz'
 const VOSK_URL = `https://ccoreilly.github.io/vosk-browser/models/${VOSK_MODEL}`
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'luna-model', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
+  { scheme: 'luna-model', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+  { scheme: 'luna-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
 ])
 
 let pet: BrowserWindow | null = null
@@ -62,6 +64,10 @@ function broadcastSettings(): void {
 
 function routerCfg(): RouterConfig {
   return { baseURL: settings.data.routerBaseUrl, apiKey: settings.getSecret('router'), model: settings.data.routerModel }
+}
+
+function notifyVoice(text: string): void {
+  if (voiceState.status === 'listening' || voiceState.status === 'speaking') pet?.webContents.send('voice:command', { type: 'text', text })
 }
 
 function chat(from: ChatMessage['from'], text: string): void {
@@ -671,18 +677,16 @@ if (!app.requestSingleInstanceLock()) {
         showDrawer(false)
       },
       notifyChat: (t) => chat('system', t),
-      notifyVoice: (t) => {
-        if (voiceState.status === 'listening' || voiceState.status === 'speaking') pet?.webContents.send('voice:command', { type: 'text', text: t })
-      },
+      notifyVoice,
       onConfirmations: (list) => {
         send('confirmations', list)
         if (list.length) showDrawer(false)
       }
     })
 
-    // only the mic and camera are ever granted; everything else is denied
+    // only mic/camera and screen capture (itself gated by the recorder) are granted
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
-      cb(permission === 'media' || permission === 'clipboard-sanitized-write')
+      cb(permission === 'media' || permission === 'display-capture' || permission === 'clipboard-sanitized-write')
     })
     protocol.handle('luna-model', (req) => {
       const name = decodeURIComponent(new URL(req.url).pathname).replace(/^\/+/, '')
@@ -699,6 +703,23 @@ if (!app.requestSingleInstanceLock()) {
       webPreferences,
       attachKillSwitch,
       onKill,
+      register: (w) => {
+        extraWindows.push(w)
+        w.on('closed', () => extraWindows.splice(extraWindows.indexOf(w), 1))
+      }
+    })
+    initScreen({
+      tools,
+      pet: () => pet,
+      drawer: () => drawer,
+      send,
+      chat,
+      notifyVoice,
+      loadView,
+      webPreferences,
+      onKill,
+      setBusy,
+      routerCfg,
       register: (w) => {
         extraWindows.push(w)
         w.on('closed', () => extraWindows.splice(extraWindows.indexOf(w), 1))

@@ -26,6 +26,7 @@ export interface ToolHostDeps {
 
 interface Pending extends PendingConfirmation {
   args: Record<string, unknown>
+  waiter?: (approved: boolean) => void
 }
 
 const KNOWN_SITES: Record<string, string> = {
@@ -73,6 +74,10 @@ export function workspaceDir(): string {
   const preferred = path.join(app.getPath('documents'), 'Luna')
   try {
     fs.mkdirSync(preferred, { recursive: true })
+    // probe real writability (Controlled Folder Access can allow the folder but block writes inside it)
+    const probe = path.join(preferred, `.luna-probe-${process.pid}`)
+    fs.mkdirSync(probe)
+    fs.rmdirSync(probe)
     workspaceCache = preferred
   } catch (e) {
     const fallback = path.join(app.getPath('home'), 'Luna')
@@ -163,10 +168,11 @@ export class ToolHost {
   }
 
   pendingList(): PendingConfirmation[] {
-    return [...this.pending.values()].map(({ args: _a, ...p }) => p)
+    return [...this.pending.values()].map(({ args: _a, waiter: _w, ...p }) => p)
   }
 
   clearPending(): void {
+    for (const p of this.pending.values()) p.waiter?.(false)
     this.pending.clear()
     this.deps.onConfirmations([])
   }
@@ -201,12 +207,32 @@ export class ToolHost {
     }
   }
 
+  /** Ask the user (toast or voice) and wait for the answer; used by long-running jobs like the agent. */
+  requestConfirmation(tool: string, summary: string, reason: string, timeoutMs = 120_000): Promise<boolean> {
+    return new Promise((resolve) => {
+      const id = randomUUID().slice(0, 8)
+      this.pending.set(id, { id, tool, args: {}, summary, reason, created: Date.now(), waiter: resolve })
+      this.deps.onConfirmations(this.pendingList())
+      this.deps.notifyVoice(`[System] Confirmation needed: "${summary}" (${reason}). Ask the user; on an explicit yes call confirm_action with id "${id}" and approved=true, on no approved=false.`)
+      setTimeout(() => {
+        if (this.pending.delete(id)) {
+          this.deps.onConfirmations(this.pendingList())
+          resolve(false)
+        }
+      }, timeoutMs)
+    })
+  }
+
   /** Approve/reject a pending action (voice via confirm_action, or the workspace button). */
   async resolve(id: string, approved: boolean, via: 'voice' | 'ui'): Promise<ToolResult> {
     const p = this.pending.get(id)
     if (!p) return { ok: false, error: `no pending action with id ${id}` }
     this.pending.delete(id)
     this.deps.onConfirmations(this.pendingList())
+    if (p.waiter) {
+      p.waiter(approved)
+      return { ok: true, status: approved ? 'approved' : 'rejected' }
+    }
     if (!approved) {
       if (via === 'ui') this.deps.notifyVoice(`[System] The user rejected the pending action: ${p.summary}.`)
       return { ok: true, status: 'rejected' }

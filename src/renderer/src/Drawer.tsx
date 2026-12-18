@@ -4,6 +4,7 @@ import type { ChatMessage, DocPayload, LunaSettings, MemoryItem, PendingConfirma
 import { GESTURE_NAMES, MOOD_NAMES } from '@pet/BehaviorEngine'
 import { Card, Field, Section, Slider, Toggle, btn } from './drawer/ui'
 import { Onboarding } from './drawer/Onboarding'
+import { ScreenTab } from './drawer/ScreenTab'
 
 export const drawerTabs: { id: string; label: string; render: () => React.JSX.Element }[] = []
 
@@ -60,6 +61,7 @@ export function Drawer(): React.JSX.Element {
     ['chat', 'Chat'],
     ['docs', 'Docs'],
     ['memory', 'Memory'],
+    ['screen', 'Screen'],
     ...drawerTabs.map((t): [string, string] => [t.id, t.label]),
     ['settings', 'Settings'],
     ['debug', 'Debug']
@@ -142,6 +144,7 @@ export function Drawer(): React.JSX.Element {
           </div>
           {tab === 'docs' && <Docs doc={doc} />}
           {tab === 'memory' && <Memory />}
+          {tab === 'screen' && settings && <ScreenTab settings={settings} patch={patch} />}
           {tab === 'settings' && settings && <Settings settings={settings} patch={patch} voice={voice} />}
           {tab === 'debug' && <Debug />}
           {drawerTabs.map((t) => (tab === t.id ? <div key={t.id} className="h-full">{t.render()}</div> : null))}

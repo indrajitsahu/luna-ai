@@ -153,5 +153,27 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
     name: 'export_diagram',
     description: 'Save the Studio diagram to Documents/Luna/diagrams as png, json or mermaid.',
     parameters: obj({ format: str('file format', ['png', 'json', 'mermaid']), name: str('optional file name') }, ['format'])
-  }
+  },
+  {
+    name: 'read_screen',
+    description: "Take one snapshot of the user's screen (Luna hides herself for that frame) and look at it. Use when they ask what's on screen, to read an error, or need help with what they see."
+  },
+  {
+    name: 'watch_screen',
+    description: 'Start or stop continuously watching the screen (max 1 frame per second, only when it changes). Sensitive apps are blanked automatically.',
+    parameters: obj({ enabled: bool('true to start, false to stop') }, ['enabled'])
+  },
+  {
+    name: 'start_screen_recording',
+    description: 'Start recording the screen to a WebM video in Documents/Luna/recordings.',
+    parameters: obj({ label: str('optional short label for the file name') })
+  },
+  { name: 'stop_screen_recording', description: 'Stop the screen recording and save it.' },
+  {
+    name: 'run_computer_task',
+    description:
+      'Operate the computer (mouse and keyboard) to complete a task, e.g. "open Notepad and type a shopping list". Runs in the background in Dry-Run (preview) unless the user enabled Live Drive. Risky steps ask the user first.',
+    parameters: obj({ task: str('the goal, in plain words') }, ['task'])
+  },
+  { name: 'stop_computer_task', description: 'Stop the running computer task immediately.' }
 ]

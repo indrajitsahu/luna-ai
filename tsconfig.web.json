@@ -15,5 +15,5 @@
       "@shared/*": ["src/shared/*"]
     }
   },
-  "include": ["src/renderer/**/*", "src/pet/**/*", "src/vision/**/*", "src/shared/**/*", "src/preload/*.d.ts"]
+  "include": ["src/renderer/**/*", "src/pet/**/*", "src/vision/**/*", "src/agent/**/*.tsx", "src/shared/**/*", "src/preload/*.d.ts"]
 }

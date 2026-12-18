@@ -4,7 +4,8 @@ import { BehaviorEngine } from '@pet/BehaviorEngine'
 import { LiveVoice } from './voice/LiveVoice'
 import { WakeWord } from './voice/WakeWord'
 import { HandTracker } from './vision/HandTracker'
-import type { LunaSettings, VoiceStatus } from '@shared/types'
+import { ScreenRecorder } from './screen/Recorder'
+import type { LunaSettings, ScreenState, VoiceStatus } from '@shared/types'
 
 interface BatteryManagerLike {
   level: number
@@ -35,6 +36,8 @@ export function PetView(): React.JSX.Element {
   const voiceRef = useRef<LiveVoice | null>(null)
   const down = useRef<{ x: number; y: number; dragging: boolean } | null>(null)
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus>('off')
+  const [scr, setScr] = useState<ScreenState>({ watching: false, recording: false, recordingStart: 0, agent: 'idle', agentTask: '' })
+  const [now, setNow] = useState(Date.now())
 
   useEffect(() => {
     const luna = window.luna
@@ -49,6 +52,7 @@ export function PetView(): React.JSX.Element {
     let settings: LunaSettings | null = null
     const wake = new WakeWord()
     let hands: HandTracker | null = null
+    const recorder = new ScreenRecorder()
 
     const voice = new LiveVoice({
       state: (s) => {
@@ -132,6 +136,10 @@ export function PetView(): React.JSX.Element {
         else if (cmd.type === 'bridge') voice.setBridge(!!cmd.on)
       }),
       luna.onDragX((x) => b.dragMove(x)),
+      luna.screen.onFrame((jpeg) => voice.sendImage(jpeg)),
+      luna.screen.onState(setScr),
+      luna.screen.onRecStart((o) => void recorder.start(o)),
+      luna.screen.onRecStop(() => recorder.stop()),
       luna.studio.onHandMode((mode) => {
         if (mode === 'pet' && !hands) {
           hands = new HandTracker('pet')
@@ -165,6 +173,7 @@ export function PetView(): React.JSX.Element {
       voice.stop()
       wake.stop()
       hands?.stop()
+      recorder.stop()
       b.stopSpeech()
       face.stop()
       petRuntime.current = null
@@ -216,7 +225,14 @@ export function PetView(): React.JSX.Element {
     else void v.start('click')
   }
 
+  useEffect(() => {
+    if (!scr.recording) return
+    const id = window.setInterval(() => setNow(Date.now()), 500)
+    return () => window.clearInterval(id)
+  }, [scr.recording])
+
   const live = voiceStatus === 'listening' || voiceStatus === 'speaking'
+  const recSecs = Math.max(0, Math.floor((now - scr.recordingStart) / 1000))
   const btn =
     'absolute grid h-7 w-7 place-items-center rounded-full border border-white/15 bg-black/70 text-white/70 transition-opacity duration-200 hover:text-luna'
 
@@ -252,6 +268,15 @@ export function PetView(): React.JSX.Element {
           <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
         </svg>
       </button>
+      {scr.watching && (
+        <div className="watch-ring pointer-events-none absolute left-1/2 top-[45%] h-[46%] w-[78%] rounded-[50%] border-2 border-luna/80 shadow-[0_0_18px_#5ae8ff,inset_0_0_18px_#5ae8ff55]" />
+      )}
+      {scr.recording && (
+        <div className="pointer-events-none absolute right-[10%] top-[4%] flex items-center gap-1 rounded-full bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-red-300">
+          <span className="h-2 w-2 animate-pulse rounded-full bg-red-500 shadow-[0_0_6px_#ef4444]" />
+          {String(Math.floor(recSecs / 60)).padStart(2, '0')}:{String(recSecs % 60).padStart(2, '0')}
+        </div>
+      )}
       {live && (
         <div className="pointer-events-none absolute bottom-[7%] left-1/2 h-1.5 w-1.5 -translate-x-1/2 animate-pulse rounded-full bg-luna shadow-[0_0_8px_#5ae8ff]" />
       )}

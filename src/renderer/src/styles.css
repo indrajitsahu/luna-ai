@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@source '../../agent';
 
 @theme {
   --color-ink: #08080b;
@@ -51,3 +52,15 @@ html.pet * {
 .doc blockquote { border-left: 3px solid rgba(90,232,255,0.4); padding-left: 0.8em; color: #a1a1aa; }
 .doc table { border-collapse: collapse; font-size: 0.85em; }
 .doc th, .doc td { border: 1px solid rgba(255,255,255,0.1); padding: 0.3em 0.6em; }
+
+@keyframes reticle-in {
+  from { transform: scale(2.2); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
+.reticle > div:first-child { animation: reticle-in 0.35s ease-out; }
+@keyframes watch-ring {
+  0%, 100% { opacity: 0.55; transform: translate(-50%, -50%) scale(1); }
+  50% { opacity: 1; transform: translate(-50%, -50%) scale(1.04); }
+}
+.watch-ring { animation: watch-ring 2.4s ease-in-out infinite; }
+html.overlay, html.overlay body, html.overlay #root { background: transparent !important; }

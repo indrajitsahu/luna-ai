@@ -25,6 +25,9 @@ export interface LunaSettings {
   dryRun: boolean
   agentMaxSteps: number
   agentPlanner: 'gemini' | 'router'
+  agentModel: string
+  recordMic: boolean
+  recordSystemAudio: boolean
   privacyKeywords: string[]
   // secret presence flags (values never leave main except the Live key for the pet window)
   hasGeminiKey: boolean
@@ -153,6 +156,7 @@ export interface LunaApi {
   onDoc(cb: (d: DocPayload) => void): () => void
   onMemoriesChanged(cb: () => void): () => void
   studio: StudioApi
+  screen: ScreenApi
   setLaunchAtStartup(on: boolean): void
   getLaunchAtStartup(): Promise<boolean>
 
@@ -195,4 +199,50 @@ export interface StudioApi {
   onHandMode(cb: (mode: 'studio' | 'pet' | 'off') => void): () => void
   setHandMode(mode: 'studio' | 'pet' | 'off'): void
   closeStudio(): void
+}
+
+// ---------- Phase 4: screen + agent ----------
+
+export interface ScreenState {
+  watching: boolean
+  recording: boolean
+  recordingStart: number
+  agent: 'idle' | 'running' | 'paused'
+  agentTask: string
+}
+
+export interface RecordingInfo {
+  name: string
+  size: number
+  mtime: number
+  hasAnalysis: boolean
+}
+
+export interface AgentOverlayState {
+  active: boolean
+  step?: number
+  maxSteps?: number
+  label?: string
+  reticle?: { nx: number; ny: number } | null
+  mode?: 'dry' | 'live'
+  paused?: boolean
+}
+
+export interface ScreenApi {
+  getState(): Promise<ScreenState>
+  onState(cb: (s: ScreenState) => void): () => void
+  watch(on: boolean): Promise<ToolResult>
+  onFrame(cb: (jpeg: string) => void): () => void
+  toggleRecording(): Promise<ToolResult>
+  listRecordings(): Promise<RecordingInfo[]>
+  analyzeRecording(name: string, mode: 'summary' | 'debug' | 'macro', frames: string[]): Promise<ToolResult>
+  onRecStart(cb: (o: { mic: boolean; systemAudio: boolean }) => void): () => void
+  onRecStop(cb: () => void): () => void
+  recChunk(buf: ArrayBuffer): void
+  recDone(): void
+  recError(msg: string): void
+  runAgent(task: string): Promise<ToolResult>
+  stopAgent(): void
+  resumeAgent(): void
+  onOverlay(cb: (s: AgentOverlayState) => void): () => void
 }
