@@ -28,6 +28,9 @@ import type { ChatMessage as LlmMessage } from '../ai/routerClient'
 import { brainChat, brainTest, type BrainConfig, type BrainOptions, type ChatFn } from '../ai/textBrain'
 import { probeLive } from '../ai/liveProbe'
 import { GEMINI_FALLBACK, liveModelChain } from '../shared/providers'
+import { devEnv, loadDevEnv } from './devEnv'
+import { detectLanguage, languageNote } from '../shared/language'
+import { connectSpotify, SpotifyClient, type SpotifyTokens } from './spotify'
 import { geminiChat } from '../ai/gemini'
 import { parseSearchTag, tavilySearch, wikipediaSearch, type WebResult } from '../ai/webSearch'
 import { initDocs } from './docs'
@@ -55,6 +58,18 @@ let drawer: BrowserWindow | null = null
 let tray: Tray | null = null
 let quitting = false
 let memory: MemoryStore
+// Spotify tokens live encrypted in the 'spotify' secret as JSON (anything else, like an old pasted token, is ignored)
+const spotify = new SpotifyClient(() => settings.public().spotifyClientId.trim(), {
+  get: () => {
+    try {
+      const t = JSON.parse(settings.getSecret('spotify') || 'null') as SpotifyTokens | null
+      return t?.access && t.refresh ? t : null
+    } catch {
+      return null
+    }
+  },
+  set: (t) => void settings.setSecret('spotify', t ? JSON.stringify(t) : '')
+})
 let tools: ToolHost
 let voiceState: VoiceState = { status: 'off', bridge: false, interview: false, wake: 'off' }
 const sessionId = `s${Date.now()}`
@@ -78,7 +93,7 @@ function broadcastSettings(): void {
 function brainCfg(): BrainConfig {
   return {
     provider: settings.data.textProvider,
-    baseUrl: settings.data.routerBaseUrl,
+    baseUrl: settings.data.routerBaseUrl || devEnv('ROUTER_BASE_URL'),
     model: settings.data.routerModel,
     visionModel: settings.data.visionModel,
     key: (n) => settings.getSecret(n)
@@ -644,7 +659,7 @@ async function handleChat(text: string): Promise<void> {
       const r = await searchWeb(q)
       sources = r.sources
       const found = r.ok ? (r.answer ? `Search answer (${r.engine}):\n${r.answer}` : `Search results:\n${r.results}`) : `Search failed: ${r.error}`
-      raw = await brain([{ role: 'system', content: sys }, ...history, { role: 'system', content: `${found}\n\nAnswer the user's last message using these results. Do not ask to search again.` }], {
+      raw = await brain([{ role: 'system', content: sys }, ...history, { role: 'system', content: `${found}\n\nAnswer the user's last message using these results. Do not ask to search again. ${languageNote(detectLanguage(text))}` }], {
         temperature: 0.5,
         timeoutMs: 25_000
       })
@@ -821,6 +836,31 @@ function wireIpc(): void {
       bridge: settings.data.alexaBridge
     }
   })
+  ipcMain.handle('spotify:status', async () => {
+    if (!spotify.connected) return { connected: false }
+    try {
+      return { connected: true, user: await spotify.me() }
+    } catch (e) {
+      return { connected: true, error: (e as Error).message }
+    }
+  })
+  ipcMain.handle('spotify:connect', async () => {
+    const id = settings.public().spotifyClientId.trim()
+    if (!/^[0-9a-f]{32}$/i.test(id)) return { ok: false, error: 'Paste your Spotify app Client ID first (32 characters from developer.spotify.com).' }
+    try {
+      const t = await connectSpotify(id, (u) => void shell.openExternal(u))
+      settings.setSecret('spotify', JSON.stringify(t))
+      broadcastSettings()
+      return { ok: true, user: await spotify.me().catch(() => '') }
+    } catch (e) {
+      return { ok: false, error: (e as Error).message }
+    }
+  })
+  ipcMain.handle('spotify:disconnect', () => {
+    settings.setSecret('spotify', '')
+    broadcastSettings()
+    return { ok: true }
+  })
   ipcMain.on('chat:sources', (_e, sources: WebSource[], queries: string[]) => {
     const list = (Array.isArray(sources) ? sources : []).filter((s) => /^https?:\/\//.test(String(s?.uri))).slice(0, 6)
     const q = (Array.isArray(queries) ? queries : []).map(String).slice(0, 3)
@@ -899,13 +939,14 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     app.setAppUserModelId('com.indrajit.luna')
+    loadDevEnv()
     settings.load()
     memory = new MemoryStore(join(app.getPath('userData'), 'luna-memory.db'))
     tools = new ToolHost({
       memory,
       chat: brain,
       homeCity: () => settings.data.city,
-      spotifyToken: () => settings.getSecret('spotify'),
+      spotify,
       showDoc: (d) => {
         drawer?.webContents.send('doc', d)
         showDrawer(false)

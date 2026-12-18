@@ -4,10 +4,17 @@ dist
 *.log
 .DS_Store
 *.tsbuildinfo
+# secrets and local data: keys live encrypted in %APPDATA%\luna, never in the repo
 luna-secrets.json
 *.db
+*.sqlite
+*.sqlite3
+.env
+.env.local
+.env.*.local
 .env*
-release
+!.env.example
+release/
 src/renderer/public/mediapipe/
 .probe/
 

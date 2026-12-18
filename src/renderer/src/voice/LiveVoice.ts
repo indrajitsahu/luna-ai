@@ -4,6 +4,7 @@ import { MicCapture, PcmPlayer, int16ToBase64 } from './audio'
 import type { VoiceConfig, VoiceState, VoiceStatus } from '@shared/types'
 import { LIVE_WS_URL, liveCloseText, liveRetryable } from '@shared/providers'
 import { ThinkingHum } from './thinkingHum'
+import { detectLanguage, languageNote, type Lang } from '@shared/language'
 
 interface LiveServerMessage {
   setupComplete?: object
@@ -21,6 +22,9 @@ interface LiveServerMessage {
 }
 
 const SETUP_TIMEOUT = 12_000
+/** Alexa only listens for a few seconds: every line to her must fit in that window. */
+export const ALEXA_BREVITY =
+  'While talking to Alexa: each line you say to her must take about 3-5 seconds (under 12 words), start with "Alexa," and be one crisp, direct request in English (or Hindi if asked). No greetings, filler or explanations to Alexa. When you speak to the user again, talk normally.'
 const decoder = new TextDecoder()
 
 const IDLE_MS = 90_000
@@ -57,6 +61,8 @@ export class LiveVoice {
   private lastActivity = 0
   private idleTimer = 0
   private userText = ''
+  /** language of the user's latest words, carried into every tool result */
+  private lang: Lang | null = null
   private lunaText = ''
   private loudFrames = 0
   private connecting: Promise<void> | null = null
@@ -320,6 +326,7 @@ export class LiveVoice {
 
   private flushTurn(): void {
     if (this.userText.trim()) {
+      this.lang = detectLanguage(this.userText) ?? this.lang
       this.ev.transcript('user', this.userText.trim(), true)
       window.luna.addTurn('user', this.userText.trim())
     }
@@ -347,6 +354,7 @@ export class LiveVoice {
         } catch (e) {
           response = { ok: false, error: (e as Error).message }
         }
+        if (name !== 'set_pet_mood' && !this.bridge.on) response = { ...response, reply_language: languageNote(detectLanguage(this.userText) ?? this.lang) }
         return { id: c.id, name, response }
       })
     )
@@ -363,7 +371,7 @@ export class LiveVoice {
         this.emitState()
         return {
           ok: true,
-          instruction: `Bridge active (max ${this.bridge.max} turns). Say out loud now: "Alexa, ${String(args.request ?? '')}"${args.language === 'hindi' ? ' in Hindi' : ''}. Then stay silent and listen to Alexa. Reply to Alexa only if needed.`
+          instruction: `Bridge active (max ${this.bridge.max} turns). Say out loud now: "Alexa, ${String(args.request ?? '')}"${args.language === 'hindi' ? ' in Hindi' : ''}. Then stay silent and listen to Alexa. Reply to Alexa only if needed. ${ALEXA_BREVITY}`
         }
       case 'end_alexa_bridge':
         this.setBridge(false)
@@ -384,6 +392,12 @@ export class LiveVoice {
   setBridge(on: boolean): void {
     this.bridge = { on, turns: 0, max: this.bridge.max }
     this.emitState()
+    if (on) this.note(`[System] Alexa bridge on. ${ALEXA_BREVITY}`)
+  }
+
+  /** Adds context to the live session without asking for a reply (style changes, bridge rules). */
+  note(text: string): void {
+    this.wsSend({ clientContent: { turns: [{ role: 'user', parts: [{ text }] }], turnComplete: false } })
   }
 
   private teardown(): void {

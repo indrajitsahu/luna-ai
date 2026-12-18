@@ -12,6 +12,13 @@ export interface LunaSettings {
   thinkingHum: boolean
   ttsProvider: 'gemini' | 'elevenlabs' | 'system'
   elevenVoiceId: string
+  /** Spotify app Client ID (public in PKCE, not a secret) */
+  spotifyClientId: string
+  /** voice tone sliders, 0..100 with 50 neutral */
+  voiceSoftness: number
+  voiceTreble: number
+  voicePace: number
+  voiceExpressiveness: number
   userName: string
   city: string
   liveModel: string
@@ -162,6 +169,9 @@ export interface LunaApi {
   tts(text: string): Promise<{ ok: boolean; pcm?: string; error?: string }>
   listVoices(): Promise<string[]>
   openLink(url: string): void
+  spotifyStatus(): Promise<{ connected: boolean; user?: string; error?: string }>
+  spotifyConnect(): Promise<{ ok: boolean; user?: string; error?: string }>
+  spotifyDisconnect(): Promise<{ ok: boolean }>
   addSources(sources: WebSource[], queries: string[]): void
   onCursor(cb: (c: CursorInfo) => void): () => void
   onPulse(cb: (p: SystemPulse) => void): () => void

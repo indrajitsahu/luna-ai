@@ -9,6 +9,7 @@ import type { ChatFn } from '../ai/textBrain'
 import { interviewPrompt, interviewScoringPrompt } from '../ai/prompts'
 import type { MemoryStore } from '../memory/store'
 import type { DocPayload, PendingConfirmation, ToolResult } from '../shared/types'
+import type { SpotifyClient } from './spotify'
 
 export type ToolHandler = (args: Record<string, unknown>) => Promise<ToolResult>
 
@@ -16,7 +17,7 @@ export interface ToolHostDeps {
   memory: MemoryStore
   chat: ChatFn
   homeCity: () => string
-  spotifyToken: () => string
+  spotify: SpotifyClient
   showDoc: (d: DocPayload) => void
   notifyChat: (text: string) => void
   notifyVoice: (text: string) => void
@@ -292,7 +293,16 @@ export class ToolHost {
       }
 
       case 'play_spotify':
-        return this.playSpotify(s('query'))
+        return this.playSpotify(s('query'), s('source'))
+      case 'spotify_control':
+        if (!this.deps.spotify.connected) return { ok: false, error: 'Spotify is not connected. Connect it in Settings > Integrations.' }
+        return this.deps.spotify.control(s('action'))
+      case 'spotify_queue':
+        if (!this.deps.spotify.connected) return { ok: false, error: 'Spotify is not connected. Connect it in Settings > Integrations.' }
+        return { ...(await this.deps.spotify.queue(s('query'))) }
+      case 'spotify_search':
+        if (!this.deps.spotify.connected) return { ok: false, error: 'Spotify is not connected. Connect it in Settings > Integrations.' }
+        return { ok: true, ...(await this.deps.spotify.search(s('query'))) }
 
       case 'read_clipboard': {
         const text = await clipboard.readText()
@@ -387,26 +397,21 @@ export class ToolHost {
     return { ok: false, error: `unknown tool ${name}` }
   }
 
-  private async playSpotify(query: string): Promise<ToolResult> {
-    const token = this.deps.spotifyToken()
-    if (token) {
+  private async playSpotify(query: string, source: string): Promise<ToolResult> {
+    const sp = this.deps.spotify
+    if (sp.connected) {
       try {
-        const h = { Authorization: `Bearer ${token}` }
-        const r = await fetch(`https://api.spotify.com/v1/search?type=track,playlist&limit=1&q=${encodeURIComponent(query)}`, { headers: h })
-        if (r.ok) {
-          const d = (await r.json()) as { tracks?: { items?: { uri: string; name: string }[] } }
-          const track = d.tracks?.items?.[0]
-          if (track) {
-            const p = await fetch('https://api.spotify.com/v1/me/player/play', {
-              method: 'PUT',
-              headers: { ...h, 'Content-Type': 'application/json' },
-              body: JSON.stringify({ uris: [track.uri] })
-            })
-            if (p.ok || p.status === 204) return { ok: true, playing: track.name }
-          }
+        const src = (['liked', 'playlist', 'catalog'].includes(source) ? source : 'any') as 'any' | 'liked' | 'playlist' | 'catalog'
+        const r = await sp.play(query, src)
+        if (r.ok) return { ok: true, playing: r.playing, from: r.source }
+        if (r.fallback === 'uri' && r.uri) {
+          // no open Spotify device: launch the app on the exact item
+          await shell.openExternal(r.uri)
+          return { ok: true, opened: r.playing, note: `${r.error}; opened it in the Spotify app, the user may need to press play` }
         }
-      } catch {
-        // fall through to URI
+        if (r.error && !r.fallback) return { ok: false, error: r.error }
+      } catch (e) {
+        console.warn('[spotify]', (e as Error).message)
       }
     }
     await shell.openExternal(`spotify:search:${encodeURIComponent(query)}`)

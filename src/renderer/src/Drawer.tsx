@@ -4,7 +4,8 @@ import { GESTURE_NAMES, MOOD_NAMES } from '@pet/BehaviorEngine'
 import { Card, Field, Section, Slider, Toggle, btn } from './drawer/ui'
 import { Onboarding } from './drawer/Onboarding'
 import { ScreenTab } from './drawer/ScreenTab'
-import { BrainSettings, SecretInput } from './drawer/BrainSettings'
+import { BrainSettings } from './drawer/BrainSettings'
+import { SpotifyCard } from './drawer/SpotifyCard'
 import { DocsTab } from './drawer/DocsTab'
 
 export const drawerTabs: { id: string; label: string; render: () => React.JSX.Element }[] = []
@@ -468,8 +469,7 @@ function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch
       </Section>
 
       <Section title="Integrations" save>
-        <div className="text-xs text-zinc-400">Spotify Web API token (optional)</div>
-        <SecretInput name="spotify" has={s.hasSpotifyToken} hint="Without it Luna opens a Spotify search instead of playing directly." />
+        <SpotifyCard s={s} patch={patch} />
       </Section>
 
       <Card>

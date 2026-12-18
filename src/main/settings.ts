@@ -1,4 +1,5 @@
 import { app, safeStorage } from 'electron'
+import { devEnv, ENV_KEYS } from './devEnv'
 import { join } from 'node:path'
 import fs from 'node:fs'
 import { SECRET_NAMES, type LunaSettings, type SecretName } from '../shared/types'
@@ -18,6 +19,11 @@ const DEFAULTS: Stored = {
   thinkingHum: true,
   ttsProvider: 'gemini',
   elevenVoiceId: '',
+  spotifyClientId: '',
+  voiceSoftness: 50,
+  voiceTreble: 50,
+  voicePace: 50,
+  voiceExpressiveness: 50,
   userName: '',
   city: '',
   liveModel: LIVE_MODELS[0],
@@ -81,10 +87,12 @@ class SettingsStore {
     const { x: _x, y: _y, ...rest } = this.data
     return {
       ...rest,
-      hasGeminiKey: !!this.secrets.gemini,
-      hasRouterKey: !!this.secrets.router,
+      routerBaseUrl: rest.routerBaseUrl || devEnv('ROUTER_BASE_URL'),
+      spotifyClientId: rest.spotifyClientId || devEnv('SPOTIFY_CLIENT_ID'),
+      hasGeminiKey: this.has('gemini'),
+      hasRouterKey: this.has('router'),
       hasSpotifyToken: !!this.secrets.spotify,
-      secretsSet: SECRET_NAMES.filter((n) => !!this.secrets[n])
+      secretsSet: SECRET_NAMES.filter((n) => this.has(n))
     }
   }
 
@@ -118,9 +126,13 @@ class SettingsStore {
     return true
   }
 
+  private has(name: SecretName): boolean {
+    return !!this.secrets[name] || !!(ENV_KEYS[name] && devEnv(ENV_KEYS[name]))
+  }
+
   getSecret(name: SecretName): string {
     const enc = this.secrets[name]
-    if (!enc) return ''
+    if (!enc) return ENV_KEYS[name] ? devEnv(ENV_KEYS[name]) : ''
     try {
       return safeStorage.decryptString(Buffer.from(enc, 'base64'))
     } catch {

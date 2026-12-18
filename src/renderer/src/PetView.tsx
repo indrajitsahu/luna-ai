@@ -10,6 +10,7 @@ import type { LunaSettings, ScreenState, VoiceStatus } from '@shared/types'
 import { gifBucket, type GifInfo, type GifMood, type PetVisual } from '@shared/gifs'
 import { GifScheduler } from '@pet/gifScheduler'
 import { AudioWave, type WaveLevels } from '@pet/AudioWave'
+import { toneParams, voiceStyleLine } from '@shared/voiceTone'
 
 const FADE_MS = 380
 
@@ -140,11 +141,20 @@ export function PetView(): React.JSX.Element {
       if (lvl > 0.01) b.setAmplitude(lvl)
     }, 33)
 
+    let styleTimer = 0
     const applySettings = (s: LunaSettings): void => {
       const wasMuted = settings?.muted
       // hot reload: a newly saved key or toggled wake word clears stale errors
       if (settings && (s.hasGeminiKey !== settings.hasGeminiKey || s.liveModel !== settings.liveModel)) voice.clearError()
       voice.hum.enabled = s.thinkingHum
+      // live voice EQ: applies to the very next audio sample, Live and read-aloud alike
+      voice.player.setTone(toneParams(s.voiceSoftness, s.voiceTreble, s.voicePace))
+      // pace / expressiveness: tell the open session (no reply asked); new sessions get it in the persona
+      if (settings && voice.live && (s.voicePace !== settings.voicePace || s.voiceExpressiveness !== settings.voiceExpressiveness)) {
+        window.clearTimeout(styleTimer)
+        const line = voiceStyleLine(s.voicePace, s.voiceExpressiveness) || 'Speaking style: your normal pace and expressiveness.'
+        styleTimer = window.setTimeout(() => voice.note(`[System] ${line} Apply this from your next sentence. Do not reply to this note.`), 700)
+      }
       if (!s.thinkingHum) voice.hum.end()
       // instant voice switch: reopen the live session so the next sentence uses the new voice
       if (settings && s.voice !== settings.voice && (voice.live || voice.status === 'connecting')) {

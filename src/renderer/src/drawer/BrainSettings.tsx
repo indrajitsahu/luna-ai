@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { LunaSettings, SecretName, VoiceState } from '@shared/types'
 import { LIVE_MODELS, PROVIDER_IDS, PROVIDERS, type ProviderId } from '@shared/providers'
 import { VOICE_PRESETS } from '@shared/voices'
-import { Card, Section, Toggle, btn } from './ui'
+import { Card, Section, Slider, Toggle, btn } from './ui'
 
 
 const input =
@@ -291,6 +291,15 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
         </div>
         <SecretInput name="tavily" has={has('tavily')} hint="Optional: tavily.com > API keys (free tier)" />
       </Card>
+
+      <Card>
+        <div className="mb-1 text-sm font-medium">Voice tone</div>
+        <div className="text-[11px] text-zinc-500">Live EQ on Luna's voice (Live and read-aloud). Changes apply instantly and save on their own; 50 is neutral.</div>
+      </Card>
+      <Slider label="Softness / warmth" hint="More low-mid warmth and a gentler top end" value={s.voiceSoftness} set={(v) => patch({ voiceSoftness: v })} />
+      <Slider label="Treble / clarity" hint="Brighter and crisper above 50, darker below" value={s.voiceTreble} set={(v) => patch({ voiceTreble: v })} />
+      <Slider label="Speaking pace" hint="Slower or faster speech (instruction + a slight playback nudge)" value={s.voicePace} set={(v) => patch({ voicePace: v })} />
+      <Slider label="Expressiveness" hint="Calm and even, or lively with laughs and feeling" value={s.voiceExpressiveness} set={(v) => patch({ voiceExpressiveness: v })} />
 
       <Toggle
         label="Thinking hum"

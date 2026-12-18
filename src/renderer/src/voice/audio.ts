@@ -1,3 +1,4 @@
+import type { ToneParams } from '@shared/voiceTone'
 // Microphone capture (16 kHz PCM16) and streaming playback (24 kHz PCM16) with amplitude.
 
 export interface MicChunk {
@@ -89,6 +90,11 @@ export class PcmPlayer {
   private ctx: AudioContext | null = null
   private analyser: AnalyserNode | null = null
   private gain: GainNode | null = null
+  // live tone controls (Settings > Voice): warmth -> treble -> soft roll-off
+  private warmth: BiquadFilterNode | null = null
+  private treble: BiquadFilterNode | null = null
+  private soft: BiquadFilterNode | null = null
+  private tone: ToneParams = { warmthDb: 0, lowpassHz: 12000, trebleDb: 0, rate: 1 }
   private nextTime = 0
   private sources = new Set<AudioBufferSourceNode>()
   private data = new Float32Array(512)
@@ -99,7 +105,18 @@ export class PcmPlayer {
       this.gain = this.ctx.createGain()
       this.analyser = this.ctx.createAnalyser()
       this.analyser.fftSize = 512
-      this.gain.connect(this.analyser).connect(this.ctx.destination)
+      this.warmth = this.ctx.createBiquadFilter()
+      this.warmth.type = 'peaking'
+      this.warmth.frequency.value = 280
+      this.warmth.Q.value = 0.9
+      this.treble = this.ctx.createBiquadFilter()
+      this.treble.type = 'highshelf'
+      this.treble.frequency.value = 4000
+      this.soft = this.ctx.createBiquadFilter()
+      this.soft.type = 'lowpass'
+      this.soft.Q.value = 0.5
+      this.gain.connect(this.warmth).connect(this.treble).connect(this.soft).connect(this.analyser).connect(this.ctx.destination)
+      this.applyTone(true)
     }
     if (this.ctx.state === 'suspended') void this.ctx.resume()
     return this.ctx
@@ -113,12 +130,28 @@ export class PcmPlayer {
     buf.copyToChannel(samples, 0)
     const src = ctx.createBufferSource()
     src.buffer = buf
+    src.playbackRate.value = this.tone.rate
     src.connect(this.gain!)
     const start = Math.max(ctx.currentTime + 0.03, this.nextTime)
     src.start(start)
-    this.nextTime = start + buf.duration
+    this.nextTime = start + buf.duration / this.tone.rate
     this.sources.add(src)
     src.onended = () => this.sources.delete(src)
+  }
+
+  /** Live EQ: glides to the new values (no clicks), also while Luna is talking. */
+  setTone(t: ToneParams): void {
+    this.tone = t
+    this.applyTone(false)
+  }
+
+  private applyTone(now: boolean): void {
+    if (!this.ctx || !this.warmth || !this.treble || !this.soft) return
+    const at = this.ctx.currentTime
+    const set = (p: AudioParam, v: number): void => (now ? void (p.value = v) : void p.setTargetAtTime(v, at, 0.08))
+    set(this.warmth.gain, this.tone.warmthDb)
+    set(this.treble.gain, this.tone.trebleDb)
+    set(this.soft.frequency, Math.min(this.tone.lowpassHz, 11_900))
   }
 
   /** Barge-in: drop everything queued immediately. */

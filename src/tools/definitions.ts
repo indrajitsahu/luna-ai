@@ -53,8 +53,20 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   },
   {
     name: 'play_spotify',
-    description: 'Play or search a song, artist or playlist on Spotify.',
-    parameters: obj({ query: str('what to play') }, ['query'])
+    description:
+      'Play music on Spotify right away on the active device. Checks the user\'s own playlists and Liked Songs first, then the whole catalog. "my liked songs" plays Liked Songs.',
+    parameters: obj({ query: str('what to play: song, artist, playlist name, or "my liked songs"'), source: str('where to look first', ['any', 'liked', 'playlist', 'catalog']) }, ['query'])
+  },
+  {
+    name: 'spotify_control',
+    description: 'Control Spotify playback: pause, resume, next, previous, or now_playing (what is playing).',
+    parameters: obj({ action: str('what to do', ['pause', 'resume', 'next', 'previous', 'now_playing']) }, ['action'])
+  },
+  { name: 'spotify_queue', description: 'Add a song to the Spotify queue (plays after the current one).', parameters: obj({ query: str('song to queue') }, ['query']) },
+  {
+    name: 'spotify_search',
+    description: "Search the user's Spotify Liked Songs, playlists and the catalog without playing; use when they ask what they have or to choose.",
+    parameters: obj({ query: str('search text') }, ['query'])
   },
   { name: 'read_clipboard', description: 'Read the text currently copied to the clipboard.' },
   {
