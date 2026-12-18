@@ -104,3 +104,84 @@ export async function elevenTts(apiKey: string, voiceId: string, text: string, f
   if (!r.ok) throw new TtsError(`ElevenLabs HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 160)}`)
   return Buffer.from(await r.arrayBuffer()).toString('base64')
 }
+
+/** Splits text into chunks of at most `max` characters, on sentence ends first, then commas, then spaces. */
+export function chunkText(text: string, max = 190): string[] {
+  const out: string[] = []
+  const push = (s: string): void => {
+    let rest = s.trim()
+    while (rest.length > max) {
+      const head = rest.slice(0, max + 1)
+      // cut = length of the piece taken (punctuation kept, the following space dropped)
+      let cut = Math.max(head.lastIndexOf(', '), head.lastIndexOf('; '), head.lastIndexOf(': ')) + 1
+      if (cut < max / 3) cut = head.lastIndexOf(' ')
+      if (cut < max / 3) cut = max
+      out.push(rest.slice(0, cut).trim())
+      rest = rest.slice(cut).trim()
+    }
+    if (rest) out.push(rest)
+  }
+  let cur = ''
+  for (const s of text.replace(/\s+/g, ' ').trim().match(/[^.!?]+[.!?]*\s*/g) ?? []) {
+    if ((cur + s).trim().length <= max) cur += s
+    else {
+      if (cur.trim()) push(cur)
+      cur = s
+    }
+  }
+  if (cur.trim()) push(cur)
+  return out
+}
+
+/** PCM16 mono out of a WAV file, resampled to 24 kHz for the pet's player. */
+export function wavToPcm24k(wav: Buffer): Buffer {
+  if (wav.toString('ascii', 0, 4) !== 'RIFF') return wav
+  let rate = 24000
+  let channels = 1
+  let o = 12
+  while (o + 8 <= wav.length) {
+    const id = wav.toString('ascii', o, o + 4)
+    let size = wav.readUInt32LE(o + 4)
+    if (id === 'fmt ') {
+      channels = wav.readUInt16LE(o + 10)
+      rate = wav.readUInt32LE(o + 12)
+    } else if (id === 'data') {
+      // streamed WAVs may carry a 0 / 0xFFFFFFFF size
+      if (!size || o + 8 + size > wav.length) size = wav.length - o - 8
+      const n = Math.floor(size / 2 / channels)
+      const src = new Int16Array(n)
+      for (let i = 0; i < n; i++) src[i] = wav.readInt16LE(o + 8 + i * 2 * channels)
+      if (rate === 24000) return Buffer.from(src.buffer)
+      const m = Math.floor((n * 24000) / rate)
+      const dst = new Int16Array(m)
+      for (let i = 0; i < m; i++) {
+        const p = (i * rate) / 24000
+        const a = Math.floor(p)
+        const b = Math.min(a + 1, n - 1)
+        dst[i] = Math.round(src[a] + (src[b] - src[a]) * (p - a))
+      }
+      return Buffer.from(dst.buffer)
+    }
+    o += 8 + size + (size % 2)
+  }
+  throw new TtsError('no audio data in WAV')
+}
+
+export const GROQ_TTS_MODEL = 'canopylabs/orpheus-v1-english'
+
+/** Groq Orpheus TTS; replies are sent in <200 character chunks (the endpoint's input limit) and joined. */
+export async function groqTts(apiKey: string, text: string, voice: string, fetchImpl: typeof fetch = fetch): Promise<string> {
+  if (!apiKey) throw new TtsError('Groq API key not set')
+  const parts: Buffer[] = []
+  for (const input of chunkText(text, 190)) {
+    const r = await fetchImpl('https://api.groq.com/openai/v1/audio/speech', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: GROQ_TTS_MODEL, input, voice: voice || 'hannah', response_format: 'wav' }),
+      signal: AbortSignal.timeout(20_000)
+    })
+    if (!r.ok) throw new TtsError(`Groq TTS HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 160)}`)
+    parts.push(wavToPcm24k(Buffer.from(await r.arrayBuffer())))
+  }
+  return Buffer.concat(parts).toString('base64')
+}

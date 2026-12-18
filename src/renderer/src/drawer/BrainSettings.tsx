@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { LunaSettings, SecretName, VoiceState } from '@shared/types'
 import { LIVE_MODELS, PROVIDER_IDS, PROVIDERS, type ProviderId } from '@shared/providers'
-import { VOICE_PRESETS } from '@shared/voices'
+import { GROQ_VOICES, NEURAL_VOICES, VOICE_PRESETS, type NamedVoice } from '@shared/voices'
 import { Card, Section, Slider, Toggle, btn } from './ui'
 
 
@@ -9,6 +9,45 @@ const input =
   'w-full min-w-0 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-sm outline-none focus:border-luna/50 disabled:opacity-50'
 
 type Msg = { ok: boolean; text: string } | null
+
+const SAMPLE = "Hey! This is how I sound when I read things out to you."
+
+/** Plays 24 kHz PCM16 (base64) in the workspace, for Test read-aloud. */
+async function playPcm(b64: string): Promise<void> {
+  const bin = atob(b64)
+  const pcm = new Int16Array(bin.length >> 1)
+  for (let i = 0; i < pcm.length; i++) pcm[i] = (bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8)) << 16 >> 16
+  const ctx = new AudioContext({ sampleRate: 24000 })
+  const buf = ctx.createBuffer(1, pcm.length, 24000)
+  const ch = buf.getChannelData(0)
+  for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768
+  const src = ctx.createBufferSource()
+  src.buffer = buf
+  src.connect(ctx.destination)
+  await new Promise<void>((res) => {
+    src.onended = () => res()
+    src.start()
+  })
+  await ctx.close()
+}
+
+function VoiceOptions({ voices }: { voices: NamedVoice[] }) {
+  return (
+    <>
+      {(['female', 'male'] as const).map((g) => (
+        <optgroup key={g} label={g === 'female' ? 'Female' : 'Male'}>
+          {voices
+            .filter((v) => v.gender === g)
+            .map((v) => (
+              <option key={v.name} value={v.name}>
+                {v.label}
+              </option>
+            ))}
+        </optgroup>
+      ))}
+    </>
+  )
+}
 
 function Status({ msg }: { msg: Msg }) {
   if (!msg) return null
@@ -95,11 +134,27 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
   const [advanced, setAdvanced] = useState(!!s.visionModel || s.textProvider === 'custom')
   const [textMsg, setTextMsg] = useState<Msg>(null)
   const [voiceMsg, setVoiceMsg] = useState<Msg>(null)
-  const [testing, setTesting] = useState<'' | 'text' | 'voice'>('')
+  const [testing, setTesting] = useState<'' | 'text' | 'voice' | 'say'>('')
   const [extraVoices, setExtraVoices] = useState<string[]>([])
-  const [sayMsg, setSayMsg] = useState('')
+  const [sayMsg, setSayMsg] = useState<Msg>(null)
+  const [models, setModels] = useState<string[]>([])
+  const [customModel, setCustomModel] = useState(false)
   const preset = PROVIDERS[s.textProvider]
   const has = (n: SecretName): boolean => s.secretsSet.includes(n)
+  const groqOk = s.textProvider === 'groq' || has('groq')
+  const modelList = [...new Set([...preset.models, ...models, s.routerModel].filter(Boolean))]
+
+  // cascade: a provider (or its key) change refreshes the model list right away
+  const keyed = has(preset.secret)
+  useEffect(() => {
+    let live = true
+    setModels([])
+    setCustomModel(s.textProvider === 'custom')
+    void window.luna.listModels().then((m) => live && setModels(m))
+    return () => {
+      live = false
+    }
+  }, [s.textProvider, keyed, s.routerBaseUrl])
 
   useEffect(() => setTextMsg(null), [s.textProvider, s.routerModel, s.routerBaseUrl])
   useEffect(() => setVoiceMsg(null), [s.liveModel, s.hasGeminiKey])
@@ -134,6 +189,40 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
     setTesting('')
   }
 
+  const testSay = async (): Promise<void> => {
+    setTesting('say')
+    setSayMsg({ ok: true, text: 'Generating speech...' })
+    if (s.ttsProvider === 'system') {
+      window.luna.say(SAMPLE)
+      setSayMsg({ ok: true, text: 'System voice' })
+    } else {
+      const t0 = Date.now()
+      const r = await window.luna.tts(SAMPLE)
+      if (r.ok && r.pcm) {
+        setSayMsg({ ok: true, text: `Speaking (${Date.now() - t0}ms to generate)` })
+        await playPcm(r.pcm).catch(() => undefined)
+      } else {
+        setSayMsg({ ok: false, text: `${r.error ?? 'failed'}; playing the system voice instead` })
+        window.luna.say(SAMPLE)
+      }
+    }
+    setTesting('')
+  }
+
+  const testGroqVoice = async (): Promise<void> => {
+    setTesting('voice')
+    setVoiceMsg({ ok: true, text: 'Checking Whisper and the text brain...' })
+    const silence = btoa(String.fromCharCode(...new Uint8Array(8000)))
+    const [stt, llm] = await Promise.all([window.luna.transcribe(silence), window.luna.testRouter()])
+    const hear = stt.ok ? 'Groq Whisper ok' : has('groq') ? `Groq Whisper failed: ${String(stt.error)}` : 'no Groq key: offline English listener'
+    setVoiceMsg(
+      llm.ok
+        ? { ok: stt.ok || !has('groq'), text: `${hear}; brain ok (${String(llm.model)}, ${String(llm.ms)}ms)` }
+        : { ok: false, text: `${hear}; brain failed: ${String(llm.error)}` }
+    )
+    setTesting('')
+  }
+
   return (
     <Section title="AI Brain & Voice" save validate>
       <Card>
@@ -155,12 +244,31 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
           <SecretInput name={preset.secret} has={has(preset.secret)} hint={preset.keyHint} />
           <div>
             <div className="mb-1 text-xs text-zinc-400">3. Model</div>
-            <Committed value={s.routerModel} commit={(v) => patch({ routerModel: v || preset.model })} list="brain-models" placeholder={preset.model || 'model id'} />
-            <datalist id="brain-models">
-              {preset.models.map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
+            {customModel || !modelList.length ? (
+              <div className="flex gap-1.5">
+                <Committed value={s.routerModel} commit={(v) => patch({ routerModel: v || preset.model })} placeholder={preset.model || 'model id'} />
+                {modelList.length > 0 && (
+                  <button className={btn} onClick={() => setCustomModel(false)}>
+                    List
+                  </button>
+                )}
+              </div>
+            ) : (
+              <select
+                value={s.routerModel}
+                onChange={(e) => (e.target.value === '__custom' ? setCustomModel(true) : patch({ routerModel: e.target.value }))}
+                className={input}
+              >
+                {modelList.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                    {m === preset.model ? ' (default)' : ''}
+                  </option>
+                ))}
+                <option value="__custom">Other model id...</option>
+              </select>
+            )}
+            <div className="mt-0.5 text-[11px] text-zinc-500">{models.length > preset.models.length ? `${modelList.length} models available from ${preset.label.split(' (')[0]}` : 'Suggested models (add a key to load the live list)'}</div>
           </div>
           <button className="text-[11px] text-zinc-500 hover:text-zinc-300" onClick={() => setAdvanced(!advanced)}>
             {advanced ? '- Hide advanced' : '+ Advanced'}
@@ -193,10 +301,33 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
 
       <Card>
         <div className="mb-2 flex items-center justify-between">
-          <div className="text-sm font-medium">Gemini Live Voice</div>
+          <div className="text-sm font-medium">Voice</div>
           <div className="text-[10px] text-zinc-500">Talk, Alt+Space, "Hey Luna"</div>
         </div>
         <div className="space-y-2.5">
+          <div>
+            <div className="mb-1 text-xs text-zinc-400">Voice engine</div>
+            <select value={s.voiceEngine} onChange={(e) => patch({ voiceEngine: e.target.value as LunaSettings['voiceEngine'] })} className={input}>
+              <option value="live">Gemini Live (native audio)</option>
+              <option value="groq">Groq Whisper (whisper-large-v3-turbo) + active LLM + read-aloud voice</option>
+            </select>
+          </div>
+          {s.voiceEngine === 'groq' && (
+            <>
+              {!has('groq') && <SecretInput name="groq" has={false} hint="gsk_... from console.groq.com/keys. Without it Luna hears you with the offline English model." />}
+              <div className="text-[11px] text-zinc-500">
+                Hears you with Groq Whisper, answers with {preset.label.split(' (')[0]} ({s.routerModel || preset.model}) and speaks with the read-aloud voice below. No Gemini quota used.
+              </div>
+              <div className="flex items-center gap-2">
+                <button className={btn} disabled={!!testing} onClick={() => void testGroqVoice()}>
+                  {testing === 'voice' ? 'Testing...' : 'Test voice engine'}
+                </button>
+              </div>
+              <Status msg={voiceMsg} />
+            </>
+          )}
+          {s.voiceEngine === 'live' && (
+          <>
           <SecretInput name="gemini" has={s.hasGeminiKey} hint="aistudio.google.com/apikey. Also the automatic fallback brain." />
           <div className="grid grid-cols-2 gap-2">
             <div>
@@ -242,6 +373,8 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
             {voice.model && voice.status !== 'off' && <span className="text-[11px] text-zinc-500">session: {voice.model}</span>}
           </div>
           <Status msg={voiceMsg} />
+          </>
+          )}
         </div>
       </Card>
 
@@ -252,19 +385,39 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
         </div>
         <div className="space-y-2.5">
           <select value={s.ttsProvider} onChange={(e) => patch({ ttsProvider: e.target.value as LunaSettings['ttsProvider'] })} className={input}>
-            <option value="neural">Neural voices (Microsoft / Edge family, Azure free tier) - default</option>
-            <option value="gemini">Gemini TTS - same voice as Live ({s.voice}), uses Gemini quota</option>
-            <option value="elevenlabs">ElevenLabs (paid, your own voice ID)</option>
-            <option value="system">Windows system voice (robotic, offline)</option>
+            <option value="neural">Edge Neural Voices (Microsoft Ava, Emma, Neerja, Andrew, Prabhat)</option>
+            {(groqOk || s.ttsProvider === 'groq') && <option value="groq">Groq Orpheus TTS (canopylabs/orpheus-v1-english)</option>}
+            {(s.hasGeminiKey || s.ttsProvider === 'gemini') && <option value="gemini">Gemini TTS - same voice as Live ({s.voice}), uses Gemini quota</option>}
+            {(has('elevenlabs') || s.ttsProvider === 'elevenlabs') && <option value="elevenlabs">ElevenLabs (paid, your own voice ID)</option>}
+            <option value="system">System voice (offline fallback)</option>
           </select>
+          {s.ttsProvider === 'groq' && (
+            <>
+              <div>
+                <div className="mb-1 text-xs text-zinc-400">Orpheus voice</div>
+                <select value={s.groqVoice} onChange={(e) => patch({ groqVoice: e.target.value })} className={input}>
+                  <VoiceOptions voices={GROQ_VOICES} />
+                </select>
+              </div>
+              {!has('groq') && <SecretInput name="groq" has={false} hint="gsk_... from console.groq.com/keys" />}
+              <div className="text-[11px] text-zinc-500">English voice. Long replies are sent in short sentence chunks (under 200 characters each) and played back as one.</div>
+            </>
+          )}
           {s.ttsProvider === 'neural' && (
             <>
+              <div>
+                <div className="mb-1 text-xs text-zinc-400">Neural voice</div>
+                <select value={s.neuralVoice} onChange={(e) => patch({ neuralVoice: e.target.value })} className={input}>
+                  <option value="">Auto - follows your language (English / Hindi / Odia) and Luna's gender</option>
+                  <VoiceOptions voices={NEURAL_VOICES} />
+                </select>
+              </div>
               <SecretInput name="azure" has={has('azure')} hint="Azure portal > Speech service (Free F0: 500k characters a month) > Keys and Endpoint > Key 1" />
               <div>
                 <div className="mb-1 text-xs text-zinc-400">Region</div>
                 <Committed value={s.azureRegion} commit={(v) => patch({ azureRegion: v.trim().toLowerCase() })} placeholder="e.g. centralindia, eastus" />
               </div>
-              <div className="text-[11px] text-zinc-500">Voice follows the language you speak (English, Hindi, Odia) and Luna's female / male voice. Without a key Luna uses the Windows voice. Also used when Gemini Live runs out of quota.</div>
+              <div className="text-[11px] text-zinc-500">The same Microsoft neural voices Edge reads aloud with, through Azure Speech's free tier (500k characters a month). Until a key and region are saved Luna uses the Windows voice. Odia and Hindi replies switch to a voice of that language.</div>
             </>
           )}
           {s.ttsProvider === 'elevenlabs' && (
@@ -277,18 +430,12 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
             </>
           )}
           <div className="flex items-center gap-2">
-            <button
-              className={btn}
-              onClick={() => {
-                setSayMsg('Speaking...')
-                window.luna.say("Hey! This is how I sound when I read things out to you.")
-                setTimeout(() => setSayMsg(''), 3000)
-              }}
-            >
-              Test read-aloud
+            <button className={btn} disabled={testing === 'say'} onClick={() => void testSay()}>
+              {testing === 'say' ? 'Speaking...' : 'Test read-aloud'}
             </button>
-            <span className="text-[11px] text-zinc-500">{sayMsg || 'Falls back to the system voice if the provider fails'}</span>
+            {!sayMsg && <span className="text-[11px] text-zinc-500">Falls back to the system voice if the provider fails</span>}
           </div>
+          <Status msg={sayMsg} />
         </div>
       </Card>
 

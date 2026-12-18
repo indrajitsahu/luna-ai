@@ -33,7 +33,7 @@ export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
     label: 'Groq (Free / Fast)',
     baseUrl: 'https://api.groq.com/openai/v1',
     model: 'openai/gpt-oss-120b',
-    models: ['openai/gpt-oss-120b'],
+    models: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b', 'llama-3.3-70b-versatile'],
     secret: 'groq',
     keyHint: 'gsk_... from console.groq.com/keys'
   },
@@ -49,7 +49,7 @@ export const PROVIDERS: Record<ProviderId, ProviderPreset> = {
     label: 'OpenAI (Paid)',
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
-    models: ['gpt-4o-mini'],
+    models: ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4.1'],
     secret: 'openai',
     keyHint: 'sk-... from platform.openai.com/api-keys'
   },

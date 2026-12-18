@@ -162,6 +162,11 @@ export function PetView(): React.JSX.Element {
         const name = s.voice
         window.setTimeout(() => void voice.reconnect(`[System] Your voice was just changed to ${name}. Say one short, sweet line in your new voice so the user can hear it.`), 500)
       }
+      // switching voice engine ends the current session; the next talk uses the new engine
+      if (voice.engine !== s.voiceEngine) {
+        if (settings && (voice.live || voice.status === 'connecting')) voice.stop()
+        voice.engine = s.voiceEngine
+      }
       if (settings && s.wakeWord && !settings.wakeWord && wake.state === 'error') wake.reset()
       if (!s.wakeWord && wake.state === 'error') wake.reset()
       settings = s

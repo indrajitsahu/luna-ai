@@ -68,6 +68,8 @@ export class LiveVoice {
   private cutter = new UtteranceCutter()
   private fbBusy = false
   private sessionStart = 0
+  /** live = Gemini Live native audio; groq = Whisper + text brain + read-aloud voice */
+  engine: 'live' | 'groq' = 'live'
   /** offline speech-to-text (Vosk), used in fallback when there is no Groq key */
   transcribeLocal: ((pcm: Int16Array) => Promise<string>) | null = null
   private mic = new MicCapture()
@@ -118,6 +120,12 @@ export class LiveVoice {
   }
 
   private async connect(reason: string, firstText?: string): Promise<void> {
+    // Groq engine: Whisper -> active text brain -> chosen read-aloud voice, no Gemini Live at all
+    if (this.engine === 'groq') {
+      this.enterFallback('')
+      if (firstText) void this.fallbackTurn(firstText)
+      return
+    }
     if (this.cooldown.active()) {
       this.enterFallback(`Gemini Live cooling down (${this.cooldown.left()}s). Local voice mode.`)
       if (firstText) void this.fallbackTurn(firstText)
@@ -217,7 +225,7 @@ export class LiveVoice {
   // ---------- quota fallback: local mic -> transcription -> text brain -> neural / system voice ----------
 
   private enterFallback(why: string): void {
-    console.warn('[voice]', why)
+    if (why) console.warn('[voice]', why)
     this.fallback = true
     this.cutter.reset()
     void this.startMic()

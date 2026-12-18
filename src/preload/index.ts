@@ -36,6 +36,7 @@ const api: LunaApi = {
   fallbackTurn: (text) => ipcRenderer.invoke('voice:fallbackTurn', text),
   voiceQuota: (until) => ipcRenderer.send('voice:quota', until),
   listVoices: () => ipcRenderer.invoke('voices:list'),
+  listModels: () => ipcRenderer.invoke('brain:models'),
   openLink: (url) => ipcRenderer.send('link:open', url),
   spotifyStatus: () => ipcRenderer.invoke('spotify:status'),
   spotifyConnect: () => ipcRenderer.invoke('spotify:connect'),

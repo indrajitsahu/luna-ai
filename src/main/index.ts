@@ -36,8 +36,9 @@ import { parseSearchTag, tavilySearch, wikipediaSearch, type WebResult } from '.
 import { initDocs } from './docs'
 import { initGifs } from './gifs'
 import { settingPatch } from '../shared/settingCommands'
-import { GEMINI_TTS_MODELS, azureTts, elevenTts, geminiTts, groqTranscribe } from '../ai/tts'
-import { findVoice, neuralVoice } from '../shared/voices'
+import { GEMINI_TTS_MODELS, azureTts, elevenTts, geminiTts, groqTranscribe, groqTts } from '../ai/tts'
+import { findVoice, pickNeuralVoice } from '../shared/voices'
+import { extractToolCalls, toolConfirmation, type TextToolCall } from '../ai/toolCallText'
 import { toneParams } from '../shared/voiceTone'
 import { CHAT_MOODS, parseChatReply } from '../ai/chatReply'
 import { personaPrompt } from '../ai/prompts'
@@ -88,6 +89,7 @@ function send(channel: string, ...args: unknown[]): void {
 }
 
 function broadcastSettings(): void {
+  if (!settings.data.muted) mutedNoticeShown = false
   send('settings', settings.public())
   buildTrayMenu()
 }
@@ -291,8 +293,25 @@ function createDrawer(): void {
     }
   })
   attachKillSwitch(drawer)
+  // never let the workspace hang off a smaller monitor (top bar and Save / Send stay reachable)
+  drawer.on('moved', () => fitToDisplay(drawer))
+  drawer.on('resized', () => fitToDisplay(drawer))
   loadView(drawer, 'drawer')
   drawer.on('closed', () => (drawer = null))
+}
+
+/** Shrinks and moves a window so all of it sits inside the work area of the monitor it is on. */
+function fitToDisplay(win: BrowserWindow | null): void {
+  if (!win || win.isDestroyed()) return
+  const b = win.getBounds()
+  const wa = workAreaFor(b)
+  const [minW, minH] = win.getMinimumSize()
+  if (minW > wa.width || minH > wa.height) win.setMinimumSize(Math.min(minW, wa.width), Math.min(minH, wa.height))
+  const width = Math.min(b.width, wa.width)
+  const height = Math.min(b.height, wa.height)
+  const x = Math.round(Math.min(Math.max(b.x, wa.x), wa.x + wa.width - width))
+  const y = Math.round(Math.min(Math.max(b.y, wa.y), wa.y + wa.height - height))
+  if (x !== b.x || y !== b.y || width !== b.width || height !== b.height) win.setBounds({ x, y, width, height })
 }
 
 function positionDrawer(): void {
@@ -304,6 +323,7 @@ function positionDrawer(): void {
   const x = p.x - d.width - gap >= wa.x ? p.x - d.width - gap : p.x + p.width + gap
   const y = Math.min(Math.max(p.y + p.height / 2 - d.height / 2, wa.y), wa.y + wa.height - d.height)
   drawer.setBounds({ x: Math.round(x), y: Math.round(y), width: d.width, height: d.height })
+  fitToDisplay(drawer)
 }
 
 export function showDrawer(focus = true): void {
@@ -638,6 +658,31 @@ async function hygiene(): Promise<{ ok: boolean; processed?: number; error?: str
 
 // ---------- text chat via the unified brain ----------
 
+let mutedNoticeShown = false
+
+// tools a text reply may run (Live-only flows and confirm_action stay out: approvals are the user's click)
+const TEXT_TOOL_SKIP = new Set(['confirm_action', 'start_mock_interview', 'end_mock_interview', 'start_alexa_bridge', 'end_alexa_bridge'])
+const textToolDecls = (): typeof extraDeclarations => [...TOOL_DECLARATIONS, ...extraDeclarations].filter((d) => !TEXT_TOOL_SKIP.has(d.name))
+const isTextTool = (name: string): boolean => textToolDecls().some((d) => d.name === name)
+
+function textToolNote(): string {
+  const list = textToolDecls()
+    .filter((d) => d.name !== 'set_pet_mood')
+    .map((d) => {
+      const props = Object.keys((d.parameters as { properties?: Record<string, unknown> } | undefined)?.properties ?? {})
+      return `- ${d.name}(${props.join(', ')}): ${d.description.split(/(?<=\.)\s/)[0].slice(0, 90)}`
+    })
+  return `\nTo use a tool, reply with ONLY one JSON object like {"tool": "update_app_setting", "parameters": {"setting": "mute", "value": "on"}} and nothing else; it runs and you get the result. Tools:\n${list.join('\n')}`
+}
+
+async function runTextTool(c: TextToolCall): Promise<{ ok: boolean; [k: string]: unknown }> {
+  if (c.name === 'set_pet_mood') {
+    pet?.webContents.send('trigger', `mood:${String(c.args.mood ?? 'happy')}`)
+    return { ok: true }
+  }
+  return tools.run(c.name, c.args)
+}
+
 async function handleChat(text: string): Promise<void> {
   const live = voiceState.status === 'listening' || voiceState.status === 'speaking'
   if (live) {
@@ -649,16 +694,22 @@ async function handleChat(text: string): Promise<void> {
   if (!brainReady()) {
     const msg = 'Add an API key in Settings > AI Brain & Voice and I can answer properly!'
     chat('luna', msg)
-    pet?.webContents.send('say', msg)
+    if (!settings.data.muted) pet?.webContents.send('say', msg)
     return
   }
   pet?.webContents.send('trigger', 'gesture:think')
+  const wasMuted = settings.data.muted
   try {
     const { reply, mood, doc, sources } = await composeReply(text, brainCfg(), false)
     if (mood) pet?.webContents.send('trigger', `mood:${mood}`)
     if (doc) void tools.run('generate_document', { request: `${doc}. The user's request: ${text}`, filename: `${doc}.md` })
     memory.addTurn(sessionId, 'luna', reply)
     chat('luna', reply, sources)
+    // muted: answer in text only, with one clear notice per muted stretch (never a voice error)
+    if (wasMuted && settings.data.muted && !mutedNoticeShown) {
+      mutedNoticeShown = true
+      chat('system', "I'm currently muted - unmute me if you want me to speak, or I can keep replying in text.")
+    }
     const spoken = reply.replace(/```[\s\S]*?```/g, ' (code in the chat) ').replace(/[#*_`>]/g, '')
     if (!settings.data.muted && spoken.length < 400) pet?.webContents.send('say', spoken)
   } catch (e) {
@@ -684,7 +735,7 @@ async function composeReply(text: string, cfg: BrainConfig, voice: boolean): Pro
     const searchNote = google
       ? ''
       : `\nToday is ${new Date().toDateString()}. If answering needs current or exact facts from the web (prices, news, weather, scores, latest versions or docs), reply with ONLY [search: <short web query>] and nothing else; you will get the results.`
-    const msgs: LlmMessage[] = [{ role: 'system', content: sys + searchNote }, ...history]
+    const msgs: LlmMessage[] = [{ role: 'system', content: sys + searchNote + textToolNote() }, ...history]
     // while the Gemini quota cools down the voice fallback never calls Gemini behind the scenes
     const noFallback = voice && quotaOut()
     let raw = (await brainChat(cfg, msgs, { temperature: 0.7, timeoutMs: 25_000, search: !noFallback, noFallback, onSources: (s) => (sources = s) })).text
@@ -703,7 +754,28 @@ async function composeReply(text: string, cfg: BrainConfig, voice: boolean): Pro
         })
       ).text
     }
-    const { text: reply, mood, doc } = parseChatReply(raw.replace(/^\s*(\[mood:[^\]]*\]\s*)?\[search:[^\]]*\]\s*/i, '$1'))
+    const parsed = parseChatReply(raw.replace(/^\s*(\[mood:[^\]]*\]\s*)?\[search:[^\]]*\]\s*/i, '$1'))
+    const { mood, doc } = parsed
+    let reply = parsed.text
+    // raw tool-call JSON in the text: run it in the background, show only a human line
+    const { text: clean, calls } = extractToolCalls(reply, isTextTool)
+    if (calls.length) {
+      const done: [TextToolCall, { ok: boolean; [k: string]: unknown }][] = []
+      for (const c of calls.slice(0, 4)) done.push([c, await runTextTool(c)])
+      const actions = done.filter(([c]) => c.name !== 'set_pet_mood')
+      reply = clean
+      if (!reply && actions.length) {
+        const canned = actions.every(([c, r]) => c.name === 'update_app_setting' || !r.ok)
+        if (canned) reply = actions.map(([c, r]) => toolConfirmation(c, r)).join(' ')
+        else {
+          const results = actions.map(([c, r]) => `${c.name}: ${JSON.stringify(r).slice(0, 1500)}`).join('\n')
+          const again = await brainChat(cfg, [{ role: 'system', content: sys }, ...history, { role: 'system', content: `Tool results:\n${results}\n\nTell the user the outcome in 1-3 natural sentences. No JSON, no tool calls. ${languageNote(detectLanguage(text))}` }], { temperature: 0.5, timeoutMs: 25_000, noFallback }).catch(() => null)
+          reply = again ? extractToolCalls(parseChatReply(again.text).text, isTextTool).text : ''
+          if (!reply) reply = actions.map(([c, r]) => toolConfirmation(c, r)).join(' ')
+        }
+      }
+      if (!reply) reply = parsed.text ? 'Done!' : 'Okay!'
+    }
     return { reply, mood, doc, sources }
   }
 }
@@ -763,12 +835,14 @@ function wireIpc(): void {
     const p = settings.data.ttsProvider
     try {
       // neural is the default, and the stand-in for Gemini TTS while the Gemini quota cools down
+      if (p === 'groq') return { ok: true, pcm: await groqTts(settings.getSecret('groq'), t, settings.data.groqVoice) }
       if (p === 'neural' || (p === 'gemini' && quotaOut())) {
         const key = settings.getSecret('azure')
         const region = settings.public().azureRegion
-        if (!key || !region) return { ok: false, error: 'no neural voice key: using the Windows voice' }
+        if (!key || !region) return { ok: false, error: 'Edge Neural needs an Azure Speech key + region: using the Windows voice' }
         const s = settings.data
-        return { ok: true, pcm: await azureTts(key, region, t, neuralVoice(detectLanguage(t), findVoice(s.voice)?.gender ?? 'female'), toneParams(50, 50, s.voicePace).rate) }
+        const voice = pickNeuralVoice(s.neuralVoice, detectLanguage(t), findVoice(s.voice)?.gender ?? 'female')
+        return { ok: true, pcm: await azureTts(key, region, t, voice, toneParams(50, 50, s.voicePace).rate) }
       }
       if (settings.data.ttsProvider === 'elevenlabs') return { ok: true, pcm: await elevenTts(settings.getSecret('elevenlabs'), settings.data.elevenVoiceId, t) }
       if (settings.data.ttsProvider === 'gemini') {
@@ -806,6 +880,27 @@ function wireIpc(): void {
     return ok
   })
   ipcMain.handle('router:test', () => brainTest(brainCfg()))
+  ipcMain.handle('brain:models', async () => {
+    const c = brainCfg()
+    const preset = PROVIDERS[c.provider]
+    const key = settings.getSecret(preset.secret)
+    try {
+      if (c.provider === 'google') {
+        if (!key) return preset.models
+        const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(6000) })
+        const j = (await r.json()) as { models?: { name: string; supportedGenerationMethods?: string[] }[] }
+        const live = (j.models ?? []).filter((m) => m.supportedGenerationMethods?.includes('generateContent') && /gemini|gemma/.test(m.name) && !/tts|image|embedding|live|audio/.test(m.name)).map((m) => m.name.replace(/^models\//, ''))
+        return [...new Set([...preset.models, ...live])]
+      }
+      const r = await fetch(`${(c.baseUrl || preset.baseUrl).replace(/\/+$/, '')}/models`, { headers: key ? { Authorization: `Bearer ${key}` } : {}, signal: AbortSignal.timeout(6000) })
+      if (!r.ok) return preset.models
+      const j = (await r.json()) as { data?: { id: string }[] }
+      const live = (j.data ?? []).map((m) => m.id).filter((id) => !/whisper|orpheus|tts|guard|embed|moderation|playai|distil/i.test(id))
+      return [...new Set([...preset.models, ...live])]
+    } catch {
+      return preset.models
+    }
+  })
   ipcMain.on('voice:quota', (_e, until: number) => {
     liveQuotaUntil = Number(until) || 0
   })
@@ -822,7 +917,8 @@ function wireIpc(): void {
     const t = String(text ?? '').slice(0, 2000)
     if (!t.trim()) return { ok: false, error: 'empty' }
     try {
-      const r = await composeReply(t, fallbackBrainCfg(), true)
+      const cfg = settings.data.voiceEngine === 'groq' && !(brainCfg().provider === 'google' && quotaOut()) ? brainCfg() : fallbackBrainCfg()
+      const r = await composeReply(t, cfg, true)
       return { ok: true, text: r.reply, mood: r.mood, sources: r.sources }
     } catch (e) {
       return { ok: false, error: (e as Error).message }
@@ -838,7 +934,11 @@ function wireIpc(): void {
     return r
   })
   ipcMain.handle('chat:history', () =>
-    memory.recentTurns(60).map((t) => ({ from: t.role, text: t.role === 'luna' ? parseChatReply(t.text).text : t.text, ts: t.ts }) satisfies ChatMessage)
+    memory
+      .recentTurns(60)
+      // older replies may hold raw tool JSON: never show it
+      .map((t) => ({ from: t.role, text: t.role === 'luna' ? extractToolCalls(parseChatReply(t.text).text, isTextTool).text : t.text, ts: t.ts }) satisfies ChatMessage)
+      .filter((m) => m.text)
   )
 
   ipcMain.on('drawer:toggle', toggleDrawer)
@@ -1094,7 +1194,13 @@ if (!app.requestSingleInstanceLock()) {
 
     timers.push(setInterval(pollCursor, 50), setTimeout(pulse, 3000), setInterval(pulse, 15000))
 
-    screen.on('display-removed', () => pet && setPetBounds(clampInside(pet.getBounds())))
+    const refit = (): void => {
+      if (pet) setPetBounds(clampInside(pet.getBounds()))
+      fitToDisplay(drawer)
+    }
+    screen.on('display-removed', refit)
+    screen.on('display-added', refit)
+    screen.on('display-metrics-changed', refit)
   })
 
   app.on('before-quit', () => {

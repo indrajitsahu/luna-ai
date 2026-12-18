@@ -34,3 +34,35 @@ export function neuralVoice(lang: 'Odia' | 'Hindi' | 'Hinglish' | 'English' | nu
   if (lang === 'Hindi') return { name: f ? 'hi-IN-SwaraNeural' : 'hi-IN-MadhurNeural', locale: 'hi-IN' }
   return { name: f ? 'en-IN-NeerjaNeural' : 'en-IN-PrabhatNeural', locale: 'en-IN' }
 }
+
+export interface NamedVoice {
+  name: string
+  gender: 'female' | 'male'
+  label: string
+}
+
+/** Microsoft neural voices offered in the Edge Neural picker ('' = follow language and Luna's gender). */
+export const NEURAL_VOICES: NamedVoice[] = [
+  { name: 'en-US-AvaMultilingualNeural', gender: 'female', label: 'Ava - sweet, multilingual' },
+  { name: 'en-US-EmmaMultilingualNeural', gender: 'female', label: 'Emma - cheerful, multilingual' },
+  { name: 'en-IN-NeerjaNeural', gender: 'female', label: 'Neerja - warm, Indian English' },
+  { name: 'en-US-AndrewMultilingualNeural', gender: 'male', label: 'Andrew - warm, multilingual' },
+  { name: 'en-IN-PrabhatNeural', gender: 'male', label: 'Prabhat - friendly, Indian English' }
+]
+
+/** Groq Orpheus (canopylabs/orpheus-v1-english) voices. */
+export const GROQ_VOICES: NamedVoice[] = [
+  { name: 'hannah', gender: 'female', label: 'Hannah - warm' },
+  { name: 'diana', gender: 'female', label: 'Diana - soft' },
+  { name: 'autumn', gender: 'female', label: 'Autumn - bright' },
+  { name: 'troy', gender: 'male', label: 'Troy - friendly' },
+  { name: 'austin', gender: 'male', label: 'Austin - upbeat' },
+  { name: 'daniel', gender: 'male', label: 'Daniel - calm' }
+]
+
+/** Neural voice for a reply: the picked voice, except Odia / Hindi text, which needs a voice of that language. */
+export function pickNeuralVoice(picked: string, lang: 'Odia' | 'Hindi' | 'Hinglish' | 'English' | null, gender: 'female' | 'male'): { name: string; locale: string } {
+  const v = NEURAL_VOICES.find((n) => n.name === picked)
+  if (!v || lang === 'Odia' || (lang === 'Hindi' && !v.name.includes('Multilingual'))) return neuralVoice(lang, v?.gender ?? gender)
+  return { name: v.name, locale: v.name.slice(0, 5) }
+}

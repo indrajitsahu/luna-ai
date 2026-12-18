@@ -10,7 +10,13 @@ export interface LunaSettings {
   gifDir: string
   edgeResize: boolean
   thinkingHum: boolean
-  ttsProvider: 'neural' | 'gemini' | 'elevenlabs' | 'system'
+  ttsProvider: 'neural' | 'groq' | 'gemini' | 'elevenlabs' | 'system'
+  /** Edge Neural voice name ('' = follow language and Luna's gender) */
+  neuralVoice: string
+  /** Groq Orpheus voice */
+  groqVoice: string
+  /** voice conversation engine: Gemini Live native audio, or Groq Whisper + text brain + read-aloud voice */
+  voiceEngine: 'live' | 'groq'
   /** Azure Speech region for the neural voices, e.g. centralindia */
   azureRegion: string
   elevenVoiceId: string
@@ -176,6 +182,8 @@ export interface LunaApi {
   /** Gemini Live quota cooldown end (ms epoch), so speech skips Gemini TTS meanwhile */
   voiceQuota(until: number): void
   listVoices(): Promise<string[]>
+  /** model ids the current provider offers (live list when reachable, else presets) */
+  listModels(): Promise<string[]>
   openLink(url: string): void
   spotifyStatus(): Promise<{ connected: boolean; user?: string; error?: string }>
   spotifyConnect(): Promise<{ ok: boolean; user?: string; error?: string }>

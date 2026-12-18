@@ -20,6 +20,9 @@ const DEFAULTS: Stored = {
   // neural voices by default: Gemini TTS shares the Live quota, so it is opt-in
   ttsProvider: 'neural',
   azureRegion: '',
+  neuralVoice: '',
+  groqVoice: 'hannah',
+  voiceEngine: 'live',
   ttsV2: true,
   elevenVoiceId: '',
   spotifyClientId: '',
@@ -111,7 +114,8 @@ class SettingsStore {
       const v = p[k]
       if (v === undefined || typeof v !== typeof DEFAULTS[k as keyof Stored]) continue
       if (k === 'textProvider' && !((v as string) in PROVIDERS)) continue
-      if (k === 'ttsProvider' && !['neural', 'gemini', 'elevenlabs', 'system'].includes(v as string)) continue
+      if (k === 'ttsProvider' && !['neural', 'groq', 'gemini', 'elevenlabs', 'system'].includes(v as string)) continue
+      if (k === 'voiceEngine' && !['live', 'groq'].includes(v as string)) continue
       if (k === 'petVisual' && !['hybrid', 'eyes', 'gifs'].includes(v as string)) continue
       ;(this.data as unknown as Record<string, unknown>)[k] = v
     }
