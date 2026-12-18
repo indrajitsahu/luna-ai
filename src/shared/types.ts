@@ -9,6 +9,7 @@ export interface LunaSettings {
   userName: string
   city: string
   liveModel: string
+  textProvider: import('./providers').ProviderId
   voice: string
   routerBaseUrl: string
   routerModel: string
@@ -33,9 +34,11 @@ export interface LunaSettings {
   hasGeminiKey: boolean
   hasRouterKey: boolean
   hasSpotifyToken: boolean
+  secretsSet: SecretName[]
 }
 
-export type SecretName = 'gemini' | 'router' | 'spotify'
+export type SecretName = 'gemini' | 'router' | 'spotify' | 'groq' | 'openrouter' | 'openai' | 'custom'
+export const SECRET_NAMES: SecretName[] = ['gemini', 'router', 'spotify', 'groq', 'openrouter', 'openai', 'custom']
 
 export interface SystemPulse {
   cpu: number
@@ -64,17 +67,22 @@ export interface MemoryItem {
 
 export type VoiceStatus = 'off' | 'connecting' | 'listening' | 'speaking' | 'error'
 
+export type WakeState = 'off' | 'downloading' | 'loading' | 'listening' | 'error'
+
 export interface VoiceState {
   status: VoiceStatus
   bridge: boolean
   interview: boolean
-  wake: 'off' | 'loading' | 'ready' | 'missing-model' | 'error'
+  wake: WakeState
+  wakeDetail?: string
+  model?: string
   detail?: string
 }
 
 export interface VoiceConfig {
   apiKey: string
   model: string
+  models: string[]
   voice: string
   systemInstruction: string
   tools: unknown[]
@@ -101,6 +109,22 @@ export interface DocPayload {
   kind: 'md' | 'txt' | 'html'
 }
 
+export interface DocFile {
+  name: string
+  path: string
+  size: number
+  mtime: number
+}
+
+export interface DocsApi {
+  list(): Promise<{ dir: string; files: DocFile[] }>
+  read(path: string): Promise<ToolResult>
+  save(path: string, content: string): Promise<ToolResult>
+  create(title: string): Promise<ToolResult>
+  openFolder(): void
+  onChanged(cb: () => void): () => void
+}
+
 export interface LunaApi {
   view: string
   getSettings(): Promise<LunaSettings>
@@ -108,6 +132,7 @@ export interface LunaApi {
   onSettings(cb: (s: LunaSettings) => void): () => void
   setSecret(name: SecretName, value: string): Promise<boolean>
   testRouter(): Promise<ToolResult>
+  testVoice(): Promise<ToolResult>
   toggleDrawer(): void
   hideDrawer(): void
   dragStart(): void
@@ -142,10 +167,14 @@ export interface LunaApi {
   transcript(t: { from: 'user' | 'luna'; text: string; final: boolean }): void
   onTranscript(cb: (t: { from: 'user' | 'luna'; text: string; final: boolean }) => void): () => void
   wakeModelUrl(): Promise<string | null>
+  wakeFocus(): void
   downloadWakeModel(): Promise<ToolResult>
+  onWakeProgress(cb: (p: { received: number; total: number }) => void): () => void
 
   // chat + memory (drawer)
   sendChat(text: string): void
+  chatHistory(): Promise<ChatMessage[]>
+  docs: DocsApi
   onChat(cb: (m: ChatMessage) => void): () => void
   listMemories(): Promise<MemoryItem[]>
   saveMemory(m: { id?: number; category: string; content: string }): Promise<MemoryItem[]>

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { marked } from 'marked'
 import type { ChatMessage, DocPayload, LunaSettings, MemoryItem, PendingConfirmation, VoiceState } from '@shared/types'
 import { GESTURE_NAMES, MOOD_NAMES } from '@pet/BehaviorEngine'
 import { Card, Field, Section, Slider, Toggle, btn } from './drawer/ui'
 import { Onboarding } from './drawer/Onboarding'
 import { ScreenTab } from './drawer/ScreenTab'
+import { BrainSettings, SecretInput } from './drawer/BrainSettings'
+import { DocsTab } from './drawer/DocsTab'
 
 export const drawerTabs: { id: string; label: string; render: () => React.JSX.Element }[] = []
 
@@ -20,8 +21,6 @@ const TEST_DOCK: [string, string][] = [
   ['Speak', 'speak'],
   ['Kill (Esc Esc)', 'kill']
 ]
-
-const VOICES = ['Leda', 'Aoede', 'Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir', 'Orus', 'Callirrhoe', 'Autonoe', 'Despina', 'Sulafat']
 
 const STATUS_LABEL: Record<VoiceState['status'], string> = {
   off: 'voice off',
@@ -85,7 +84,9 @@ export function Drawer(): React.JSX.Element {
                 {voice.interview && ' | interview'}
               </span>
             </div>
-            <div className="truncate text-[11px] text-zinc-500">{voice.status === 'error' ? voice.detail : status || '...'}</div>
+            <div className={`truncate text-[11px] ${voice.status === 'error' ? 'text-red-300' : 'text-zinc-500'}`} title={voice.detail}>
+              {voice.status === 'error' ? voice.detail : status || '...'}
+            </div>
           </div>
           <button
             onClick={() => window.luna.voiceCommand({ type: live || voice.status === 'connecting' ? 'stop' : 'start' })}
@@ -142,7 +143,7 @@ export function Drawer(): React.JSX.Element {
           <div className={tab === 'chat' ? 'h-full' : 'hidden'}>
             <Chat />
           </div>
-          {tab === 'docs' && <Docs doc={doc} />}
+          {tab === 'docs' && <DocsTab doc={doc} />}
           {tab === 'memory' && <Memory />}
           {tab === 'screen' && settings && <ScreenTab settings={settings} patch={patch} />}
           {tab === 'settings' && settings && <Settings settings={settings} patch={patch} voice={voice} />}
@@ -155,9 +156,8 @@ export function Drawer(): React.JSX.Element {
 }
 
 function Chat(): React.JSX.Element {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    { from: 'luna', text: 'Hi! Type here, or press Alt+Space / the Talk button to speak with me.', ts: Date.now() }
-  ])
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [thinking, setThinking] = useState(false)
   const [live, setLive] = useState<{ user: string; luna: string }>({ user: '', luna: '' })
   const [input, setInput] = useState('')
   const endRef = useRef<HTMLDivElement>(null)
@@ -165,8 +165,13 @@ function Chat(): React.JSX.Element {
   useEffect(() => {
     const luna = window.luna
     const add = (m: ChatMessage): void => setMessages((list) => [...list.slice(-200), m])
+    const greeting: ChatMessage = { from: 'luna', text: 'Hi! Type here, or press Alt+Space / the Talk button to speak with me.', ts: Date.now() }
+    void luna.chatHistory().then((h) => setMessages((list) => [...(h.length ? h : [greeting]), ...list]))
     const offs = [
-      luna.onChat(add),
+      luna.onChat((m) => {
+        if (m.from !== 'user') setThinking(false)
+        add(m)
+      }),
       luna.onTranscript((t) => {
         if (t.final) {
           add({ from: t.from, text: t.text, ts: Date.now() })
@@ -179,13 +184,15 @@ function Chat(): React.JSX.Element {
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages, live])
+  }, [messages, live, thinking])
 
   const send = (): void => {
     const text = input.trim()
     if (!text) return
     setInput('')
     setMessages((m) => [...m, { from: 'user', text, ts: Date.now() }])
+    setThinking(true)
+    window.setTimeout(() => setThinking(false), 60_000)
     window.luna.sendChat(text)
   }
 
@@ -211,6 +218,15 @@ function Chat(): React.JSX.Element {
         {messages.map((m, i) => bubble(m, `${m.ts}-${i}`))}
         {live.user && bubble({ from: 'user', text: live.user }, 'live-user', true)}
         {live.luna && bubble({ from: 'luna', text: live.luna }, 'live-luna', true)}
+        {thinking && !live.luna && (
+          <div className="flex justify-start">
+            <div className="flex gap-1 rounded-2xl rounded-bl-md border border-white/5 bg-white/[0.04] px-3 py-2.5">
+              {[0, 1, 2].map((i) => (
+                <span key={i} className="h-1.5 w-1.5 animate-bounce rounded-full bg-luna/70" style={{ animationDelay: `${i * 0.15}s` }} />
+              ))}
+            </div>
+          </div>
+        )}
         <div ref={endRef} />
       </div>
       <div className="p-3">
@@ -232,59 +248,13 @@ function Chat(): React.JSX.Element {
   )
 }
 
-function stripActive(html: string): string {
-  return html.replace(/<(script|iframe|object|embed)[\s\S]*?<\/\1>/gi, '').replace(/\son\w+\s*=\s*(".*?"|'.*?'|[^\s>]+)/gi, '')
-}
-
-function Docs({ doc }: { doc: DocPayload | null }): React.JSX.Element {
-  const [text, setText] = useState('')
-  const [mode, setMode] = useState<'preview' | 'edit'>('preview')
-  const shown: DocPayload = doc && !text ? doc : { path: '', content: text, kind: 'md' }
-
-  useEffect(() => {
-    setText('')
-    setMode('preview')
-  }, [doc])
-
-  return (
-    <div className="flex h-full flex-col p-3">
-      <div className="mb-2 flex items-center gap-2">
-        <span className="min-w-0 flex-1 truncate text-xs text-zinc-500" title={shown.path}>
-          {shown.path ? shown.path : 'Paste notes or code, or ask Luna to write a document'}
-        </span>
-        <button onClick={() => setMode(mode === 'edit' ? 'preview' : 'edit')} className={btn}>
-          {mode === 'edit' ? 'Preview' : 'Edit'}
-        </button>
-      </div>
-      {mode === 'edit' ? (
-        <textarea
-          value={text || doc?.content || ''}
-          onChange={(e) => setText(e.target.value)}
-          spellCheck={false}
-          className="scroll-thin flex-1 resize-none rounded-xl border border-white/10 bg-black/40 p-3 font-mono text-xs text-zinc-200 outline-none focus:border-luna/40"
-        />
-      ) : shown.kind === 'html' ? (
-        <iframe sandbox="" srcDoc={shown.content} className="flex-1 rounded-xl border border-white/10 bg-white" title="document" />
-      ) : shown.kind === 'txt' ? (
-        <pre className="scroll-thin flex-1 overflow-auto whitespace-pre-wrap rounded-xl border border-white/10 bg-black/40 p-3 font-mono text-xs">
-          {shown.content}
-        </pre>
-      ) : (
-        <div
-          className="doc scroll-thin flex-1 overflow-auto rounded-xl border border-white/10 bg-black/40 p-4 text-sm leading-relaxed"
-          dangerouslySetInnerHTML={{ __html: stripActive(marked.parse(shown.content || '*Nothing here yet.*', { async: false })) }}
-        />
-      )}
-    </div>
-  )
-}
-
 const CATEGORIES = ['personal', 'preferences', 'coding', 'projects', 'habits', 'jokes', 'other']
 
 function Memory(): React.JSX.Element {
   const [items, setItems] = useState<MemoryItem[]>([])
   const [edit, setEdit] = useState<{ id?: number; category: string; content: string } | null>(null)
   const [note, setNote] = useState('')
+  const [quick, setQuick] = useState('')
 
   useEffect(() => {
     const load = (): void => void window.luna.listMemories().then(setItems)
@@ -301,7 +271,7 @@ function Memory(): React.JSX.Element {
   const hygiene = async (): Promise<void> => {
     setNote('Tidying...')
     const r = await window.luna.runHygiene()
-    setNote(r.ok ? `Processed ${String(r.processed)} new turns.` : String(r.error))
+    setNote(r.ok ? (r.processed ? `Learned from ${String(r.processed)} new turns.` : 'Nothing new to learn yet.') : String(r.error))
     setItems(await window.luna.listMemories())
   }
 
@@ -309,12 +279,26 @@ function Memory(): React.JSX.Element {
 
   return (
     <div className="scroll-thin h-full space-y-3 overflow-y-auto p-3">
+      <div className="flex gap-1.5">
+        <input
+          value={quick}
+          onChange={(e) => setQuick(e.target.value)}
+          onKeyDown={async (e) => {
+            if (e.key !== 'Enter' || !quick.trim()) return
+            setItems(await window.luna.saveMemory({ category: 'personal', content: quick.trim() }))
+            setQuick('')
+            setNote('Remembered.')
+          }}
+          placeholder='Teach Luna a fact, e.g. "I prefer short answers" (Enter)'
+          className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-sm outline-none focus:border-luna/50"
+        />
+      </div>
       <div className="flex items-center gap-2">
         <button className={btn} onClick={() => setEdit({ category: 'personal', content: '' })}>
           + Add memory
         </button>
         <button className={btn} onClick={() => void hygiene()}>
-          Run hygiene now
+          Learn from recent chats
         </button>
         <span className="truncate text-[11px] text-zinc-500">{note || `${items.length} memories`}</span>
       </div>
@@ -375,42 +359,6 @@ function Memory(): React.JSX.Element {
   )
 }
 
-function SecretField({ label, has, name, hint }: { label: string; has: boolean; name: 'gemini' | 'router' | 'spotify'; hint?: string }) {
-  const [v, setV] = useState('')
-  const [msg, setMsg] = useState('')
-  const save = async (value: string): Promise<void> => {
-    const ok = await window.luna.setSecret(name, value)
-    setV('')
-    setMsg(ok ? (value ? 'Saved (encrypted)' : 'Removed') : 'Encryption unavailable')
-  }
-  return (
-    <div>
-      <div className="mb-1 flex items-center justify-between text-xs text-zinc-400">
-        <span>{label}</span>
-        <span className={has ? 'text-emerald-400' : 'text-zinc-600'}>{msg || (has ? 'stored' : 'not set')}</span>
-      </div>
-      <div className="flex gap-1.5">
-        <input
-          type="password"
-          value={v}
-          onChange={(e) => setV(e.target.value)}
-          placeholder={has ? '******** (enter a new value to replace)' : 'paste key'}
-          className="min-w-0 flex-1 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-sm outline-none focus:border-luna/50"
-        />
-        <button className={btn} disabled={!v.trim()} onClick={() => void save(v.trim())}>
-          Save
-        </button>
-        {has && (
-          <button className={btn} onClick={() => void save('')}>
-            Clear
-          </button>
-        )}
-      </div>
-      {hint && <div className="mt-0.5 text-[11px] text-zinc-500">{hint}</div>}
-    </div>
-  )
-}
-
 /** Text field that only commits on blur, so typing does not spam settings writes. */
 function LazyField(props: { label: string; value: string; commit: (v: string) => void; placeholder?: string; hint?: string }) {
   const [v, setV] = useState(props.value)
@@ -423,30 +371,10 @@ function LazyField(props: { label: string; value: string; commit: (v: string) =>
 }
 
 function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch: (p: Partial<LunaSettings>) => void; voice: VoiceState }) {
-  const [routerMsg, setRouterMsg] = useState('')
-  const [wakeMsg, setWakeMsg] = useState('')
-
-  const testRouter = async (): Promise<void> => {
-    setRouterMsg('Testing...')
-    const r = await window.luna.testRouter()
-    setRouterMsg(r.ok ? `OK: "${String(r.reply)}" (${(r.models as string[]).length} models)` : `Failed: ${String(r.error)}`)
-  }
-
-  const enableWake = async (on: boolean): Promise<void> => {
-    if (on && !(await window.luna.wakeModelUrl())) {
-      setWakeMsg('Downloading the local speech model (~40 MB)...')
-      const r = await window.luna.downloadWakeModel()
-      if (!r.ok) {
-        setWakeMsg(`Download failed: ${String(r.error)}`)
-        return
-      }
-      setWakeMsg('Model ready.')
-    }
-    patch({ wakeWord: on })
-  }
-
   return (
     <div className="scroll-thin h-full space-y-5 overflow-y-auto p-3">
+      <BrainSettings settings={s} patch={patch} voice={voice} />
+
       <Section title="General">
         <Toggle label="Mute / Sleep" hint="Cuts the mic and puts Luna to sleep (Alt+Shift+M)" on={s.muted} set={(v) => patch({ muted: v })} />
         <Toggle label="Desktop Roaming" hint="Let Luna hop around on her own" on={s.roaming} set={(v) => patch({ roaming: v })} />
@@ -475,32 +403,6 @@ function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch
         </Card>
       </Section>
 
-      <Section title="Voice (Gemini Live)">
-        <SecretField label="Gemini API key" has={s.hasGeminiKey} name="gemini" hint="From aistudio.google.com/apikey. Stored with Windows encryption (safeStorage)." />
-        <LazyField label="Live model ID" value={s.liveModel} commit={(v) => patch({ liveModel: v })} />
-        <Card>
-          <div className="mb-1.5 text-sm">Voice preset</div>
-          <select
-            value={s.voice}
-            onChange={(e) => patch({ voice: e.target.value })}
-            className="w-full rounded-md border border-white/10 bg-black/60 px-2 py-1.5 text-sm"
-          >
-            {[...new Set([s.voice, ...VOICES])].map((v) => (
-              <option key={v}>{v}</option>
-            ))}
-          </select>
-        </Card>
-        <Toggle
-          label='Wake word "Hey Luna"'
-          hint={
-            wakeMsg ||
-            (s.wakeWord ? `Local listener: ${voice.wake}` : 'Runs 100% offline (Vosk). Mic stays on while enabled; muting turns it off.')
-          }
-          on={s.wakeWord}
-          set={(v) => void enableWake(v)}
-        />
-      </Section>
-
       <Section title="Alexa bridge">
         <Toggle
           label="Alexa bridge"
@@ -509,19 +411,6 @@ function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch
           set={(v) => window.luna.voiceCommand({ type: 'bridge', on: v })}
         />
         <Slider label="Max back-and-forth turns" value={s.alexaMaxTurns} min={1} max={10} set={(v) => patch({ alexaMaxTurns: v })} />
-      </Section>
-
-      <Section title="Text brain (FreeLLMAPI router)">
-        <LazyField label="Base URL" value={s.routerBaseUrl} commit={(v) => patch({ routerBaseUrl: v })} />
-        <SecretField label="Router API key" has={s.hasRouterKey} name="router" />
-        <LazyField label="Model" value={s.routerModel} commit={(v) => patch({ routerModel: v })} hint="Used for memory, documents, interview scoring and text chat" />
-        <LazyField label="Vision model" value={s.visionModel} commit={(v) => patch({ visionModel: v })} />
-        <div className="flex items-center gap-2">
-          <button className={btn} onClick={() => void testRouter()}>
-            Test connection
-          </button>
-          <span className="truncate text-[11px] text-zinc-500">{routerMsg}</span>
-        </div>
       </Section>
 
       <Section title="Hands & Studio">
@@ -545,7 +434,8 @@ function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch
       </Section>
 
       <Section title="Integrations">
-        <SecretField label="Spotify Web API token (optional)" has={s.hasSpotifyToken} name="spotify" hint="Without it Luna opens a Spotify search instead of playing directly." />
+        <div className="text-xs text-zinc-400">Spotify Web API token (optional)</div>
+        <SecretInput name="spotify" has={s.hasSpotifyToken} hint="Without it Luna opens a Spotify search instead of playing directly." />
       </Section>
 
       <Card>

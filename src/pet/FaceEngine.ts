@@ -51,7 +51,13 @@ const SPRING_CFG: Partial<Record<Key, [number, number]>> = {
   spiral: [90, 18],
   heart: [180, 14],
   breath: [30, 12],
-  shake: [80, 18]
+  shake: [80, 18],
+  arc: [200, 15],
+  star: [170, 13],
+  xeye: [200, 16],
+  chevron: [320, 18],
+  lidAsym: [220, 20],
+  eq: [90, 16]
 }
 
 const clamp = (v: number, a: number, b: number): number => Math.min(b, Math.max(a, v))
@@ -205,8 +211,7 @@ export class FaceEngine {
     this.drawHead(rgb, glow)
     this.drawBlush(v('blush'))
     this.drawEyes(rgb, glow)
-    this.drawBrows(rgb, glow)
-    this.drawMouth(rgb, glow)
+    this.drawEqualizer(rgb, glow)
     ctx.restore()
 
     this.drawFirefly()
@@ -218,40 +223,65 @@ export class FaceEngine {
     const w = 0.8 * S
     const h = 0.72 * S
     ctx.save()
-    ctx.shadowColor = `rgba(${rgb},${0.28 * Math.min(1.5, glow)})`
+    // shell
+    ctx.shadowColor = `rgba(${rgb},${0.22 * Math.min(1.5, glow)})`
     ctx.shadowBlur = 0.06 * S
-    const grad = ctx.createLinearGradient(0, -h / 2, 0, h / 2)
-    grad.addColorStop(0, '#191922')
-    grad.addColorStop(1, '#060609')
-    ctx.fillStyle = grad
+    const shell = ctx.createLinearGradient(0, -h / 2, 0, h / 2)
+    shell.addColorStop(0, '#2a2c33')
+    shell.addColorStop(0.5, '#15161b')
+    shell.addColorStop(1, '#0b0c10')
+    ctx.fillStyle = shell
     ctx.beginPath()
     ctx.roundRect(-w / 2, -h / 2, w, h, 0.3 * S)
     ctx.fill()
     ctx.shadowBlur = 0
-    ctx.lineWidth = Math.max(1, 0.008 * S)
-    ctx.strokeStyle = `rgba(${rgb},0.28)`
-    ctx.stroke()
-    // gloss
-    ctx.fillStyle = 'rgba(255,255,255,0.045)'
+    // pitch-black glossy OLED visor
+    const vw = w * 0.86
+    const vh = h * 0.8
+    ctx.fillStyle = '#050608'
     ctx.beginPath()
-    ctx.ellipse(-0.12 * S, -0.23 * S, 0.17 * S, 0.06 * S, -0.15, 0, Math.PI * 2)
+    ctx.roundRect(-vw / 2, -vh / 2, vw, vh, 0.24 * S)
     ctx.fill()
+    ctx.lineWidth = Math.max(1, 0.006 * S)
+    ctx.strokeStyle = 'rgba(255,255,255,0.07)'
+    ctx.stroke()
+    // soft inner glow from the eyes on the glass
+    const inner = ctx.createRadialGradient(0, -0.02 * S, 0, 0, -0.02 * S, vw * 0.55)
+    inner.addColorStop(0, `rgba(${rgb},${0.07 * Math.min(1.4, glow)})`)
+    inner.addColorStop(1, `rgba(${rgb},0)`)
+    ctx.fillStyle = inner
+    ctx.fill()
+    // glass reflection
+    ctx.save()
+    ctx.clip()
+    const gloss = ctx.createLinearGradient(-vw / 2, -vh / 2, vw * 0.1, vh * 0.1)
+    gloss.addColorStop(0, 'rgba(255,255,255,0.09)')
+    gloss.addColorStop(0.45, 'rgba(255,255,255,0.025)')
+    gloss.addColorStop(0.46, 'rgba(255,255,255,0)')
+    ctx.fillStyle = gloss
+    ctx.fillRect(-vw / 2, -vh / 2, vw, vh)
+    ctx.restore()
     ctx.restore()
   }
 
   private drawBlush(amount: number): void {
     if (amount < 0.02) return
     const { ctx, S } = this
+    const a = Math.min(1, amount)
     for (const side of [-1, 1]) {
-      const x = side * 0.22 * S + this.get('gazeX') * 0.03 * S
-      const y = 0.1 * S
-      const grad = ctx.createRadialGradient(x, y, 0, x, y, 0.07 * S)
-      grad.addColorStop(0, `rgba(255,120,170,${0.6 * Math.min(1, amount)})`)
-      grad.addColorStop(1, 'rgba(255,120,170,0)')
-      ctx.fillStyle = grad
-      ctx.beginPath()
-      ctx.ellipse(x, y, 0.07 * S, 0.04 * S, 0, 0, Math.PI * 2)
-      ctx.fill()
+      const g = this.eyeGeom(side)
+      const y = g.y + g.hh + 0.045 * S
+      for (const dx of [-0.022, 0, 0.022]) {
+        const x = g.x + dx * S * side
+        ctx.save()
+        ctx.shadowColor = 'rgba(255,70,170,0.9)'
+        ctx.shadowBlur = 0.03 * S
+        ctx.fillStyle = `rgba(255,90,180,${0.85 * a})`
+        ctx.beginPath()
+        ctx.arc(x, y + (dx === 0 ? 0.004 * S : 0), 0.0085 * S, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.restore()
+      }
     }
   }
 
@@ -286,7 +316,11 @@ export class FaceEngine {
     const blink = this.blinkAmount()
     const spiral = clamp(v('spiral'), 0, 1)
     const heart = clamp(v('heart'), 0, 1)
-    const eyeAlpha = (1 - spiral) * (1 - heart)
+    const star = clamp(v('star'), 0, 1)
+    const xeye = clamp(v('xeye'), 0, 1)
+    const chev = clamp(v('chevron'), 0, 1)
+    const arc = clamp(v('arc'), 0, 1)
+    const eyeAlpha = (1 - spiral) * (1 - heart) * (1 - star) * (1 - xeye) * (1 - chev)
 
     e.setTransform(1, 0, 0, 1, 0, 0)
     e.clearRect(0, 0, this.eyeCanvas.width, this.eyeCanvas.height)
@@ -323,7 +357,7 @@ export class FaceEngine {
         e.globalCompositeOperation = 'destination-out'
         e.globalAlpha = 1
         e.fillStyle = '#000'
-        const lidTop = clamp(v('lidTop'), 0, 1.05)
+        const lidTop = clamp(v('lidTop') + (side < 0 ? Math.max(0, v('lidAsym')) : Math.max(0, -v('lidAsym'))), 0, 1.05)
         const top = lidTop + (1.06 - lidTop) * blink
         if (top > 0.005) {
           const tilt = v('lidTilt') * hh * 0.9
@@ -349,7 +383,69 @@ export class FaceEngine {
           e.closePath()
           e.fill()
         }
+        // happy crescent: an ellipse bites the lower part away, leaving ^ arcs
+        if (arc > 0.01) {
+          e.beginPath()
+          // slides up from below; at arc=1 it leaves a thick arch with rounded legs
+          e.ellipse(0, hh * (3 - arc * 2.5), hw * 0.98, hh * 1.08, 0, 0, Math.PI * 2)
+          e.fill()
+        }
         e.globalCompositeOperation = 'source-over'
+        // EMO closed eye: a thin glowing line where the lids meet
+        const closed = clamp((top - 0.82) / 0.2, 0, 1)
+        if (closed > 0.01) {
+          const y = -hh + Math.min(top, 1) * hh * 2.1 - hh * 0.04
+          e.globalAlpha = eyeAlpha * closed
+          e.fillStyle = `rgb(${rgb})`
+          e.beginPath()
+          e.roundRect(-hw * 1.02, Math.min(y, hh * 0.9) - 0.009 * S, hw * 2.04, 0.018 * S, 0.009 * S)
+          e.fill()
+        }
+      }
+
+      const lw = 0.03 * S
+      e.lineCap = 'round'
+      e.lineJoin = 'round'
+      if (star > 0.01) {
+        // four-point sparkle star that twinkles
+        e.globalAlpha = star
+        e.fillStyle = `rgb(${rgb})`
+        const r = Math.max(hw, hh * 0.75) * (1.05 + Math.sin(this.time * 8 + side) * 0.08)
+        e.save()
+        e.rotate(Math.sin(this.time * 2) * 0.15)
+        e.beginPath()
+        for (let i = 0; i < 8; i++) {
+          const ang = (i / 8) * Math.PI * 2 - Math.PI / 2
+          const rr = i % 2 === 0 ? r : r * 0.28
+          e.lineTo(Math.cos(ang) * rr, Math.sin(ang) * rr)
+        }
+        e.closePath()
+        e.fill()
+        e.restore()
+      }
+      if (xeye > 0.01) {
+        e.globalAlpha = xeye
+        e.strokeStyle = `rgb(${rgb})`
+        e.lineWidth = lw
+        const r = Math.min(hw, hh) * 0.95 * xeye
+        e.beginPath()
+        e.moveTo(-r, -r)
+        e.lineTo(r, r)
+        e.moveTo(r, -r)
+        e.lineTo(-r, r)
+        e.stroke()
+      }
+      if (chev > 0.01) {
+        // local +x points to the face center, so this draws > on the left eye and < on the right
+        e.globalAlpha = chev
+        e.strokeStyle = `rgb(${rgb})`
+        e.lineWidth = lw
+        const r = Math.min(hw * 1.1, hh * 0.8)
+        e.beginPath()
+        e.moveTo(-r * 0.7, -r)
+        e.lineTo(r * 0.7, 0)
+        e.lineTo(-r * 0.7, r)
+        e.stroke()
       }
 
       if (heart > 0.01) {
@@ -387,100 +483,34 @@ export class FaceEngine {
     ctx.restore()
   }
 
-  private drawBrows(rgb: string, glow: number): void {
+  /** Glowing equalizer along the bottom edge of the visor, only while Luna is speaking. */
+  private drawEqualizer(rgb: string, glow: number): void {
+    const eq = clamp(this.get('eq'), 0, 1)
+    if (eq < 0.02) return
     const { ctx, S } = this
-    const v = (k: Key): number => this.springs[k].value
-    const alpha = clamp(v('browAlpha'), 0, 1)
-    if (alpha < 0.02) return
-    const L = 0.12 * S
+    const level = clamp(this.get('mouthOpen'), 0, 1)
+    const bars = 9
+    const gap = 0.018 * S
+    const bw = 0.012 * S
+    const y0 = 0.2 * S
     ctx.save()
-    ctx.strokeStyle = `rgba(${rgb},${alpha})`
-    ctx.lineWidth = 0.024 * S
-    ctx.lineCap = 'round'
-    ctx.shadowColor = `rgba(${rgb},0.6)`
+    ctx.globalAlpha = eq
+    ctx.fillStyle = `rgb(${rgb})`
+    ctx.shadowColor = `rgba(${rgb},0.9)`
     ctx.shadowBlur = 0.03 * S * glow
-    for (const side of [-1, 1]) {
-      const g = this.eyeGeom(side)
-      const asym = side > 0 ? v('browAsym') : -v('browAsym') * 0.5
-      const x = g.x - v('gazeX') * 0.025 * S
-      const y = g.y - g.hh - 0.055 * S - (v('browY') + asym) * 0.05 * S + v('gazeY') * 0.01 * S
-      const tilt = v('browTilt') * 0.032 * S
-      const curve = v('browCurve') * 0.025 * S
-      ctx.save()
-      ctx.translate(x, y)
-      ctx.scale(-side, 1)
+    for (let i = 0; i < bars; i++) {
+      const c = i - (bars - 1) / 2
+      const env = 1 - Math.abs(c) / ((bars + 1) / 2)
+      const n = 0.5 + 0.5 * Math.sin(this.time * (13 + i * 2.3) + i * 1.7) * Math.sin(this.time * 5.1 + i)
+      const h = Math.max(0.006 * S, (0.012 + level * env * (0.35 + 0.65 * n) * 0.07) * S)
       ctx.beginPath()
-      ctx.moveTo(-L / 2, -tilt)
-      ctx.quadraticCurveTo(0, Math.min(tilt, -tilt) - curve * 2, L / 2, tilt)
-      ctx.stroke()
-      ctx.restore()
+      ctx.roundRect(c * gap - bw / 2, y0 - h / 2, bw, h, bw / 2)
+      ctx.fill()
     }
     ctx.restore()
   }
 
-  private drawMouth(rgb: string, glow: number): void {
-    const { ctx, S } = this
-    const v = (k: Key): number => this.springs[k].value
-    const alpha = clamp(v('mouthAlpha'), 0, 1)
-    if (alpha < 0.02) return
-    const w = 0.12 * S * Math.max(0.15, v('mouthW'))
-    const curve = v('mouthCurve') * 0.045 * S
-    const open = Math.max(0, v('mouthOpen')) * 0.09 * S
-    const wave = clamp(v('mouthWave'), 0, 1)
-    const x0 = v('mouthX') * 0.05 * S + v('gazeX') * 0.03 * S
-    const y0 = 0.175 * S + v('gazeY') * 0.02 * S
-    const corner = -Math.max(0, curve) * 0.3
-
-    ctx.save()
-    ctx.translate(x0, y0)
-    ctx.strokeStyle = `rgba(${rgb},${alpha})`
-    ctx.fillStyle = `rgba(${rgb},${alpha})`
-    ctx.lineWidth = 0.02 * S
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    ctx.shadowColor = `rgba(${rgb},0.7)`
-    ctx.shadowBlur = 0.03 * S * glow
-
-    if (open > 0.004 * S) {
-      ctx.beginPath()
-      ctx.moveTo(-w / 2, corner)
-      if (wave > 0.02) {
-        for (let i = 0; i <= 24; i++) {
-          const t = i / 24
-          const x = -w / 2 + t * w
-          const p = 1 - Math.pow(2 * t - 1, 2)
-          ctx.lineTo(x, corner + curve * p + Math.sin(t * Math.PI * 4 + this.time * 10) * wave * 0.008 * S)
-        }
-      } else ctx.quadraticCurveTo(0, corner + curve * 2, w / 2, corner)
-      ctx.quadraticCurveTo(0, corner + (curve + open) * 2, -w / 2, corner)
-      ctx.closePath()
-      ctx.fill()
-      // inner shade for depth
-      ctx.shadowBlur = 0
-      ctx.fillStyle = 'rgba(10,10,16,0.35)'
-      ctx.beginPath()
-      ctx.ellipse(0, corner + curve + open * 0.9, w * 0.22, open * 0.35, 0, 0, Math.PI * 2)
-      ctx.fill()
-    } else {
-      ctx.beginPath()
-      if (wave > 0.02) {
-        for (let i = 0; i <= 24; i++) {
-          const t = i / 24
-          const x = -w / 2 + t * w
-          const p = 1 - Math.pow(2 * t - 1, 2)
-          const y = corner + curve * p + Math.sin(t * Math.PI * 4 + this.time * 10) * wave * 0.012 * S
-          if (i === 0) ctx.moveTo(x, y)
-          else ctx.lineTo(x, y)
-        }
-      } else {
-        ctx.moveTo(-w / 2, corner)
-        ctx.quadraticCurveTo(0, corner + curve * 2, w / 2, corner)
-      }
-      ctx.stroke()
-    }
-    ctx.restore()
-  }
-
+  /** Tiny glowing pixel bug (chased during idle). */
   private drawFirefly(): void {
     const f = this.firefly
     if (f.a < 0.01) return
@@ -490,18 +520,21 @@ export class FaceEngine {
     const flick = 0.75 + 0.25 * Math.sin(this.time * 23) * Math.sin(this.time * 7)
     ctx.save()
     ctx.globalAlpha = f.a * flick
-    const grad = ctx.createRadialGradient(x, y, 0, x, y, 0.06 * S)
-    grad.addColorStop(0, 'rgba(230,255,150,0.95)')
-    grad.addColorStop(0.25, 'rgba(190,255,120,0.5)')
-    grad.addColorStop(1, 'rgba(190,255,120,0)')
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, 0.05 * S)
+    grad.addColorStop(0, 'rgba(120,255,200,0.7)')
+    grad.addColorStop(1, 'rgba(120,255,200,0)')
     ctx.fillStyle = grad
     ctx.beginPath()
-    ctx.arc(x, y, 0.06 * S, 0, Math.PI * 2)
+    ctx.arc(x, y, 0.05 * S, 0, Math.PI * 2)
     ctx.fill()
-    ctx.fillStyle = '#fbffe0'
-    ctx.beginPath()
-    ctx.arc(x, y, 0.008 * S, 0, Math.PI * 2)
-    ctx.fill()
+    // pixel body + flapping pixel wings
+    const px = Math.max(1, 0.011 * S)
+    const flap = Math.sin(this.time * 40) > 0 ? 1 : 0
+    ctx.fillStyle = '#d8fff0'
+    ctx.fillRect(x - px / 2, y - px / 2, px, px)
+    ctx.fillStyle = 'rgba(160,255,220,0.85)'
+    ctx.fillRect(x - px * 1.5, y - px * (0.5 + flap), px, px)
+    ctx.fillRect(x + px * 0.5, y - px * (0.5 + flap), px, px)
     ctx.restore()
   }
 }

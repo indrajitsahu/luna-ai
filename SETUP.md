@@ -11,19 +11,24 @@ Or install the app: run `npm run build:win`, then `release\Luna Setup 0.1.0.exe`
 
 On first launch the workspace opens with a setup card. You can rerun it from Settings > System > Show setup again.
 
-## 2. Keys (entered by you, stored encrypted)
+## 2. AI Brain & Voice (Settings, top section)
 
-| Key | Where to get it | Used for |
+**Text & Vision Brain** (Chat, Docs, Memory, Screen): pick a **Provider**, paste its **API key**, set the **Model**. Presets:
+
+| Provider | Base URL (auto) | Default model |
 | --- | --- | --- |
-| Gemini API key | https://aistudio.google.com/apikey | Voice (Gemini Live), computer-use planning, recording analysis |
-| FreeLLMAPI key | Your local FreeLLMAPI app (default base URL `http://127.0.0.1:31415/v1`) | Memory hygiene, long documents, interview scoring, text chat |
-| Spotify token (optional) | Spotify Web API | Direct playback; without it Luna opens a Spotify search |
+| Google AI Studio | direct Gemini API | `gemini-3.5-flash-lite` (also `gemini-3.8-flash`, `gemini-4-hydrogen`) |
+| FreeLLMAPI (local) | `http://127.0.0.1:31415/v1` | `auto` |
+| Groq | `https://api.groq.com/openai/v1` | `openai/gpt-oss-120b` |
+| OpenRouter | `https://openrouter.ai/api/v1` | `google/gemma-4-31b-it:free` |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| Custom | your URL (Advanced) | your model |
 
-Keys are encrypted with Windows `safeStorage` into `%APPDATA%\luna\luna-secrets.json` and never written to the repo. Use Settings > Text brain > **Test connection** to check the router.
+If the provider errors (429/5xx), times out (15s) or is offline, Luna silently falls back to your Gemini key (`gemini-3.5-flash-lite`, then `gemini-3.8-flash`). **Test connection** sends one tiny request (10s limit) and shows latency + model or the exact error.
 
-## 3. Check the model IDs
+**Gemini Live Voice**: Gemini key from https://aistudio.google.com/apikey, Live model (default `gemini-live-1`; if it is out of quota or unavailable Luna tries `gemini-4-live`, then `gemini-3.8-live`). **Test Voice Connection** opens a real Live session and reports `Voice Ready` or the exact close reason.
 
-The defaults are `gemini-4-live` (voice) and `gemini-3.5-flash` (router, vision, agent). If voice fails to connect with a "model not found" error, change **Settings > Voice > Live model ID** to a Live model your key can use. Do the same for the router models and the agent model (Screen tab). Your FreeLLMAPI app lists its models.
+Keys are encrypted with Windows `safeStorage` into `%APPDATA%\Luna\luna-secrets.json`. Every change saves instantly and applies to all windows without a restart.
 
 ## 4. Permissions
 
@@ -32,7 +37,7 @@ The defaults are `gemini-4-live` (voice) and `gemini-3.5-flash` (router, vision,
 
 ## 5. Optional features
 
-- **Wake word**: Settings > Voice > "Hey Luna". The first time, it downloads a ~40 MB offline speech model. The mic stays open while this is enabled; muting closes it.
+- **Wake word**: toggle "Hey Luna" in Settings. The first time it downloads a ~40 MB offline speech model with progress, then shows `Local listener: listening`. On detection Luna chimes, looks curious and starts a voice turn.
 - **Hand tracking / 3D Studio**: Settings > Hands & Studio, or say "open the studio" / "let me pet you with my hands".
 - **Screen tab**:
   - Watch my screen, Record, and recordings with Summarize / Debug / Make macro.
@@ -40,21 +45,7 @@ The defaults are `gemini-4-live` (voice) and `gemini-3.5-flash` (router, vision,
 - **Live Drive**: the agent starts in Dry-Run (reticle only). Switch to Live Drive in the Screen tab when you trust it. To stop it, move the mouse (pauses) or press Esc Esc (stops).
 - **Launch at startup**: Settings > System (installed app only).
 
-## 6. What still needs your keys to verify
+## 6. Docs and Memory
 
-These paths are implemented but could not be exercised without your keys:
-- The Gemini Live voice session
-- Router calls (FreeLLMAPI)
-- Memory hygiene
-- Real model planning for the computer agent
-- Recording analysis
-
-Everything else was run on this machine:
-- Pet and drawer UI
-- Tools, weather, files and docs
-- SQLite memory
-- The 3D Studio and its exports
-- Screen read, recording and playback
-- Dry-run reticle accuracy
-- Live typing into Notepad
-- The installer build
+- **Docs** tab lists the .md/.txt files in your workspace folder (shown at the top), with **+ New Doc**, **Open Folder**, a Markdown viewer and an editor (Ctrl+S saves). Asking Luna in chat "write a doc about..." creates the file and it appears immediately.
+- **Memory** tab: type a fact and press Enter to teach Luna. Luna also distills memories from conversations after 90s of quiet (via the text brain with Gemini fallback), or press **Learn from recent chats**.

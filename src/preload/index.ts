@@ -16,6 +16,7 @@ const api: LunaApi = {
   onSettings: (cb) => on('settings', cb),
   setSecret: (name, value) => ipcRenderer.invoke('secrets:set', name, value),
   testRouter: () => ipcRenderer.invoke('router:test'),
+  testVoice: () => ipcRenderer.invoke('voice:test'),
   toggleDrawer: () => ipcRenderer.send('drawer:toggle'),
   hideDrawer: () => ipcRenderer.send('drawer:hide'),
   dragStart: () => ipcRenderer.send('pet:drag-start'),
@@ -49,9 +50,20 @@ const api: LunaApi = {
   transcript: (t) => ipcRenderer.send('voice:transcript', t),
   onTranscript: (cb) => on('voice:transcript', cb),
   wakeModelUrl: () => ipcRenderer.invoke('wake:model-url'),
+  wakeFocus: () => ipcRenderer.send('wake:focus'),
   downloadWakeModel: () => ipcRenderer.invoke('wake:download'),
+  onWakeProgress: (cb) => on('wake:progress', cb),
 
   sendChat: (text) => ipcRenderer.send('chat:send', text),
+  chatHistory: () => ipcRenderer.invoke('chat:history'),
+  docs: {
+    list: () => ipcRenderer.invoke('docs:list'),
+    read: (p) => ipcRenderer.invoke('docs:read', p),
+    save: (p, c) => ipcRenderer.invoke('docs:save', p, c),
+    create: (t) => ipcRenderer.invoke('docs:create', t),
+    openFolder: () => ipcRenderer.send('docs:open-folder'),
+    onChanged: (cb) => on('docs:changed', cb)
+  },
   onChat: (cb) => on('chat', cb),
   listMemories: () => ipcRenderer.invoke('memory:list'),
   saveMemory: (m) => ipcRenderer.invoke('memory:save', m),

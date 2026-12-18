@@ -41,7 +41,6 @@ export async function routerChat(
   fetchImpl: typeof fetch = fetch
 ): Promise<string> {
   if (!cfg.baseURL) throw new RouterError('router base URL not configured')
-  if (!cfg.apiKey) throw new RouterError('router API key not configured')
   const body: Record<string, unknown> = {
     model: cfg.model,
     messages,
@@ -55,13 +54,20 @@ export async function routerChat(
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 90_000)
     opts.signal?.addEventListener('abort', () => ctrl.abort())
+    const timeout = opts.timeoutMs ?? 90_000
     try {
       return await fetchImpl(endpoint(cfg.baseURL, '/chat/completions'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
+        headers: { 'Content-Type': 'application/json', ...(cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {}) },
         body: JSON.stringify(b),
         signal: ctrl.signal
       })
+    } catch (e) {
+      const err = e as Error & { cause?: { code?: string } }
+      if (err.name === 'AbortError' || err.name === 'TimeoutError') {
+        throw new RouterError(opts.signal?.aborted ? 'cancelled' : `no answer from ${cfg.baseURL} within ${Math.round(timeout / 1000)}s`)
+      }
+      throw new RouterError(`cannot reach ${cfg.baseURL}${err.cause?.code ? ` (${err.cause.code})` : ''}: is it running?`)
     } finally {
       clearTimeout(timer)
     }
@@ -75,7 +81,14 @@ export async function routerChat(
   }
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    throw new RouterError(`router ${res.status}: ${text.slice(0, 300)}`, res.status)
+    let msg = text.slice(0, 300)
+    try {
+      const j = JSON.parse(text) as { error?: { message?: string } | string }
+      msg = typeof j.error === 'string' ? j.error : (j.error?.message ?? msg)
+    } catch {
+      // not JSON
+    }
+    throw new RouterError(`HTTP ${res.status}: ${msg}`, res.status)
   }
   const data = (await res.json()) as { choices?: { message?: { content?: unknown } }[] }
   const content = data.choices?.[0]?.message?.content
@@ -86,7 +99,8 @@ export async function routerChat(
 
 export async function routerModels(cfg: RouterConfig, fetchImpl: typeof fetch = fetch): Promise<string[]> {
   const res = await fetchImpl(endpoint(cfg.baseURL, '/models'), {
-    headers: { Authorization: `Bearer ${cfg.apiKey}` }
+    headers: cfg.apiKey ? { Authorization: `Bearer ${cfg.apiKey}` } : {},
+    signal: AbortSignal.timeout(10_000)
   })
   if (!res.ok) throw new RouterError(`router ${res.status}`, res.status)
   const data = (await res.json()) as { data?: { id: string }[] }

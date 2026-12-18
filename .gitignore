@@ -9,3 +9,4 @@ luna-secrets.json
 .env*
 release
 src/renderer/public/mediapipe/
+.probe/

@@ -15,25 +15,49 @@ export class MicCapture {
     return !!this.stream
   }
 
+  private gen = 0
+  private starting: Promise<void> | null = null
+
   async start(): Promise<void> {
     if (this.stream) return
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+    if (this.starting) return this.starting
+    const gen = ++this.gen
+    this.starting = (async () => {
+      // locals only: a stop() during these awaits must not let this start touch a newer session
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+      })
+      const ctx = new AudioContext()
+      const abandon = (): boolean => {
+        if (gen === this.gen) return false
+        stream.getTracks().forEach((t) => t.stop())
+        void ctx.close()
+        return true
+      }
+      if (abandon()) return
+      await ctx.audioWorklet.addModule('./pcm-worklet.js')
+      if (abandon()) return
+      const src = ctx.createMediaStreamSource(stream)
+      const node = new AudioWorkletNode(ctx, 'pcm-capture')
+      node.port.onmessage = (e: MessageEvent<{ pcm: ArrayBuffer; rms: number }>) => {
+        this.onChunk({ pcm: new Int16Array(e.data.pcm), rms: e.data.rms })
+      }
+      const mute = ctx.createGain()
+      mute.gain.value = 0
+      src.connect(node).connect(mute).connect(ctx.destination)
+      this.stream = stream
+      this.ctx = ctx
+      this.node = node
+    })().finally(() => {
+      if (gen === this.gen) this.starting = null
     })
-    this.ctx = new AudioContext()
-    await this.ctx.audioWorklet.addModule('./pcm-worklet.js')
-    const src = this.ctx.createMediaStreamSource(this.stream)
-    this.node = new AudioWorkletNode(this.ctx, 'pcm-capture')
-    this.node.port.onmessage = (e: MessageEvent<{ pcm: ArrayBuffer; rms: number }>) => {
-      this.onChunk({ pcm: new Int16Array(e.data.pcm), rms: e.data.rms })
-    }
-    const mute = this.ctx.createGain()
-    mute.gain.value = 0
-    src.connect(this.node).connect(mute).connect(this.ctx.destination)
+    return this.starting
   }
 
   /** Stops every track so the OS mic indicator turns off. */
   stop(): void {
+    this.gen++
+    this.starting = null
     this.node?.port.close()
     this.node?.disconnect()
     this.stream?.getTracks().forEach((t) => t.stop())

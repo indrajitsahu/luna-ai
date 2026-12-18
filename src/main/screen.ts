@@ -7,8 +7,8 @@ import { CaptureService, frameDiff, type Snapshot } from '../screen/captureServi
 import { winInput } from '../agent/winInput'
 import { ComputerUseLoop, PLANNER_SYSTEM, parsePlan, plannerUserText, type OverlayState } from '../agent/computerUseLoop'
 import { checkAgentAction } from '../tools/safetyGate'
+import type { ChatFn } from '../ai/textBrain'
 import { geminiGenerate } from '../ai/gemini'
-import { routerChat, type RouterConfig } from '../ai/routerClient'
 import { settings } from './settings'
 import { ensureWorkspace, type ToolHost } from './tools'
 import type { ScreenState } from '../shared/types'
@@ -24,26 +24,23 @@ export interface ScreenDeps {
   webPreferences: Electron.WebPreferences
   onKill: (h: () => void) => void
   setBusy: (source: string, busy: boolean) => void
-  routerCfg: () => RouterConfig
+  brain: ChatFn
   register: (win: BrowserWindow) => void
 }
 
-/** Vision call: Gemini (agentModel) when configured, otherwise the router's vision model. */
-export async function visionAsk(system: string, text: string, jpegs: string[], json: boolean, routerCfg: () => RouterConfig): Promise<string> {
+/** Vision call: Gemini agent model when the planner is Gemini, otherwise the unified brain (vision model, Gemini fallback). */
+export async function visionAsk(system: string, text: string, jpegs: string[], json: boolean, brain: ChatFn): Promise<string> {
   const geminiKey = settings.getSecret('gemini')
-  const useGemini = settings.data.agentPlanner === 'gemini' ? !!geminiKey : !settings.getSecret('router') && !!geminiKey
+  const useGemini = settings.data.agentPlanner === 'gemini' && !!geminiKey
   if (useGemini) {
     return geminiGenerate(geminiKey, settings.data.agentModel, { system, text, images: jpegs.map((data) => ({ mime: 'image/jpeg', data })), json })
   }
-  const cfg = { ...routerCfg(), model: settings.data.visionModel }
-  if (!cfg.apiKey) throw new Error('No vision model configured: add a Gemini key or a FreeLLMAPI key in Settings')
-  return routerChat(
-    cfg,
+  return brain(
     [
       { role: 'system', content: system },
       { role: 'user', content: [{ type: 'text', text }, ...jpegs.map((d) => ({ type: 'image_url' as const, image_url: { url: `data:image/jpeg;base64,${d}` } }))] }
     ],
-    { json, temperature: 0.2, timeoutMs: 120_000 }
+    { json, temperature: 0.2, timeoutMs: 60_000, vision: true }
   )
 }
 
@@ -208,7 +205,7 @@ export function initScreen(deps: ScreenDeps): void {
         `${prompts[mode] ?? prompts.summary}\nThe ${frames.length} images are keyframes in chronological order from "${path.basename(name)}".`,
         frames.slice(0, 12),
         false,
-        deps.routerCfg
+        deps.brain
       )
       const out = file.replace(/\.webm$/, '.analysis.md')
       const content = `# ${mode[0].toUpperCase()}${mode.slice(1)}: ${path.basename(name)}\n\n${md}`
@@ -290,7 +287,7 @@ export function initScreen(deps: ScreenDeps): void {
     agent = new ComputerUseLoop({
       snapshot: () => capture.snapshot({ display, maxWidth: 1280, quality: 75 }),
       shield: () => capture.shield(),
-      plan: async (tk, history, jpeg, step, max) => parsePlan(await visionAsk(PLANNER_SYSTEM, plannerUserText(tk, history, step, max), [jpeg], true, deps.routerCfg)),
+      plan: async (tk, history, jpeg, step, max) => parsePlan(await visionAsk(PLANNER_SYSTEM, plannerUserText(tk, history, step, max), [jpeg], true, deps.brain)),
       gate: (a, ctx) => checkAgentAction(a, ctx),
       confirm: (summary, reason) => deps.tools.requestConfirmation('run_computer_task', summary, reason),
       input: winInput,

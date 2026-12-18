@@ -17,7 +17,6 @@
     "build:win": "npm run build && electron-builder --win --x64"
   },
   "devDependencies": {
-    "@google/genai": "^3.11.1",
     "@mediapipe/tasks-vision": "^1.4.0",
     "@react-three/fiber": "^9.8.2",
     "@tailwindcss/vite": "^4.3.5",

@@ -23,10 +23,15 @@ import { initStudio } from './studio'
 import { initScreen } from './screen'
 import { MemoryStore, today } from '../memory/store'
 import { runHygiene } from '../memory/hygiene'
-import { routerChat, routerModels, type RouterConfig } from '../ai/routerClient'
+import type { ChatMessage as LlmMessage } from '../ai/routerClient'
+import { brainChat, brainTest, type BrainConfig, type BrainOptions, type ChatFn } from '../ai/textBrain'
+import { probeLive } from '../ai/liveProbe'
+import { liveModelChain } from '../shared/providers'
+import { initDocs } from './docs'
+import { CHAT_MOODS, parseChatReply } from '../ai/chatReply'
 import { personaPrompt } from '../ai/prompts'
 import { TOOL_DECLARATIONS } from '../tools/definitions'
-import type { ChatMessage, LunaSettings, SecretName, SystemPulse, VoiceState } from '../shared/types'
+import { SECRET_NAMES, type ChatMessage, type LunaSettings, type SecretName, type SystemPulse, type VoiceState } from '../shared/types'
 
 const DRAWER_W = 440
 const DRAWER_H = 680
@@ -52,6 +57,7 @@ const sessionId = `s${Date.now()}`
 export const windows = (): BrowserWindow[] =>
   [pet, drawer, ...extraWindows].filter((w): w is BrowserWindow => !!w && !w.isDestroyed())
 const extraWindows: (BrowserWindow | null)[] = []
+const timers: NodeJS.Timeout[] = []
 
 function send(channel: string, ...args: unknown[]): void {
   for (const w of windows()) w.webContents.send(channel, ...args)
@@ -62,8 +68,22 @@ function broadcastSettings(): void {
   buildTrayMenu()
 }
 
-function routerCfg(): RouterConfig {
-  return { baseURL: settings.data.routerBaseUrl, apiKey: settings.getSecret('router'), model: settings.data.routerModel }
+function brainCfg(): BrainConfig {
+  return {
+    provider: settings.data.textProvider,
+    baseUrl: settings.data.routerBaseUrl,
+    model: settings.data.routerModel,
+    visionModel: settings.data.visionModel,
+    key: (n) => settings.getSecret(n)
+  }
+}
+
+/** Unified text brain with silent Gemini fallback; every text/vision feature goes through here. */
+export const brain: ChatFn = async (messages: LlmMessage[], opts: BrainOptions = {}) => (await brainChat(brainCfg(), messages, opts)).text
+
+function brainReady(): boolean {
+  const c = brainCfg()
+  return !!settings.getSecret('gemini') || c.provider === 'custom' || !!settings.getSecret(c.provider === 'google' ? 'gemini' : c.provider === 'freellmapi' ? 'router' : c.provider)
 }
 
 function notifyVoice(text: string): void {
@@ -82,8 +102,9 @@ function loadView(win: BrowserWindow, view: string): void {
     })
     win.webContents.on('render-process-gone', (_e, d) => console.log(`[${view}] renderer gone: ${d.reason}`))
   }
-  if (!app.isPackaged && devUrl) win.loadURL(`${devUrl}?view=${view}`)
-  else win.loadFile(join(__dirname, '../renderer/index.html'), { query: { view } })
+  const page = view === 'pet' ? 'pet.html' : 'index.html'
+  if (!app.isPackaged && devUrl) win.loadURL(`${devUrl}/${page}?view=${view}`)
+  else win.loadFile(join(__dirname, `../renderer/${page}`), { query: { view } })
 }
 
 export const webPreferences = {
@@ -162,6 +183,7 @@ function createPet(): void {
   })
   attachKillSwitch(pet)
   loadView(pet, 'pet')
+  pet.on('closed', () => (pet = null))
 }
 
 function createDrawer(): void {
@@ -191,6 +213,7 @@ function createDrawer(): void {
   })
   attachKillSwitch(drawer)
   loadView(drawer, 'drawer')
+  drawer.on('closed', () => (drawer = null))
 }
 
 function positionDrawer(): void {
@@ -333,8 +356,11 @@ export function petWindow(): BrowserWindow | null {
 // ---------- cursor + system pulse ----------
 
 let lastCursor = ''
+const alive = (w: BrowserWindow | null): w is BrowserWindow => !!w && !w.isDestroyed()
+
 function pollCursor(): void {
-  if (!pet || !pet.isVisible()) return
+  // timers keep firing during shutdown after the windows are destroyed
+  if (quitting || !alive(pet) || !pet.isVisible()) return
   const p = screen.getCursorScreenPoint()
   const b = pet.getBounds()
   const dx = Math.round(p.x - (b.x + b.width / 2))
@@ -361,8 +387,9 @@ function cpuLoad(): number {
 }
 
 function pulse(): void {
+  if (quitting || !alive(pet)) return
   const p: SystemPulse = { cpu: cpuLoad(), onBattery: powerMonitor.isOnBatteryPower() }
-  pet?.webContents.send('pulse', p)
+  pet.webContents.send('pulse', p)
 }
 
 // ---------- tray ----------
@@ -453,12 +480,11 @@ function scheduleHygiene(): void {
 
 async function hygiene(): Promise<{ ok: boolean; processed?: number; error?: string }> {
   if (hygieneRunning) return { ok: false, error: 'already running' }
-  const cfg = routerCfg()
-  if (!cfg.apiKey) return { ok: false, error: 'router API key not set' }
+  if (!brainReady()) return { ok: false, error: 'No text brain configured: add an API key in Settings > AI Brain' }
   hygieneRunning = true
   try {
-    const n = await runHygiene(memory, cfg, today())
-    if (n) drawer?.webContents.send('memories-changed')
+    const n = await runHygiene(memory, brain, today())
+    if (n) send('memories-changed')
     return { ok: true, processed: n }
   } catch (e) {
     console.log('[luna] memory hygiene failed:', (e as Error).message)
@@ -468,7 +494,7 @@ async function hygiene(): Promise<{ ok: boolean; processed?: number; error?: str
   }
 }
 
-// ---------- text chat fallback via router ----------
+// ---------- text chat via the unified brain ----------
 
 async function handleChat(text: string): Promise<void> {
   const live = voiceState.status === 'listening' || voiceState.status === 'speaking'
@@ -478,9 +504,8 @@ async function handleChat(text: string): Promise<void> {
   }
   memory.addTurn(sessionId, 'user', text)
   scheduleHygiene()
-  const cfg = routerCfg()
-  if (!cfg.apiKey) {
-    const msg = 'Add your FreeLLMAPI key (or a Gemini key for voice) in Settings and I can answer properly!'
+  if (!brainReady()) {
+    const msg = 'Add an API key in Settings > AI Brain & Voice and I can answer properly!'
     chat('luna', msg)
     pet?.webContents.send('say', msg)
     return
@@ -491,14 +516,18 @@ async function handleChat(text: string): Promise<void> {
       role: t.role === 'user' ? ('user' as const) : ('assistant' as const),
       content: t.text
     }))
-    const sys = `${personaPrompt(settings.public(), memory.memoryPrompt())}\n\nYou are in text chat right now (no tools available). Answer helpfully; Markdown is fine. Keep it short unless asked for detail.`
-    const reply = await routerChat(cfg, [{ role: 'system', content: sys }, ...history], { temperature: 0.7 })
+    const sys = `${personaPrompt(settings.public(), memory.memoryPrompt())}\n\nYou are in text chat right now. Answer helpfully; Markdown is fine. Keep it short unless asked for detail.\nStart every reply with one mood tag that fits how you feel answering, exactly like [mood:happy]. Allowed moods: ${CHAT_MOODS.join(', ')}.\nIf the user asks you to write, draft or create a document, reply with a short confirmation and then a line [doc:<short title>] on its own; the document is written for you.`
+    const raw = await brain([{ role: 'system', content: sys }, ...history], { temperature: 0.7, timeoutMs: 20_000 })
+    const { text: reply, mood, doc } = parseChatReply(raw)
+    if (mood) pet?.webContents.send('trigger', `mood:${mood}`)
+    if (doc) void tools.run('generate_document', { request: `${doc}. The user's request: ${text}`, filename: `${doc}.md` })
     memory.addTurn(sessionId, 'luna', reply)
     chat('luna', reply)
     const spoken = reply.replace(/```[\s\S]*?```/g, ' (code in the chat) ').replace(/[#*_`>]/g, '')
     if (!settings.data.muted && spoken.length < 400) pet?.webContents.send('say', spoken)
   } catch (e) {
-    chat('system', `Router error: ${(e as Error).message}`)
+    chat('system', `Text brain error: ${(e as Error).message}`)
+    pet?.webContents.send('trigger', 'mood:confused')
   }
 }
 
@@ -512,8 +541,24 @@ async function downloadWakeModel(): Promise<{ ok: boolean; error?: string }> {
   fs.mkdirSync(modelDir(), { recursive: true })
   try {
     const res = await net.fetch(VOSK_URL)
-    if (!res.ok) return { ok: false, error: `download failed (${res.status})` }
-    const buf = Buffer.from(await res.arrayBuffer())
+    if (!res.ok || !res.body) return { ok: false, error: `download failed (${res.status})` }
+    const total = Number(res.headers.get('content-length') ?? 0)
+    const chunks: Buffer[] = []
+    let received = 0
+    let lastSent = 0
+    const reader = res.body.getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      chunks.push(Buffer.from(value))
+      received += value.length
+      if (Date.now() - lastSent > 200) {
+        lastSent = Date.now()
+        send('wake:progress', { received, total })
+      }
+    }
+    send('wake:progress', { received, total: total || received })
+    const buf = Buffer.concat(chunks)
     fs.writeFileSync(`${dest}.part`, buf)
     fs.renameSync(`${dest}.part`, dest)
     return { ok: true }
@@ -535,21 +580,24 @@ function wireIpc(): void {
     broadcastSettings()
   })
   ipcMain.handle('secrets:set', (_e, name: SecretName, value: string) => {
-    if (!['gemini', 'router', 'spotify'].includes(name)) return false
+    if (!SECRET_NAMES.includes(name)) return false
     const ok = settings.setSecret(name, value)
     broadcastSettings()
     return ok
   })
-  ipcMain.handle('router:test', async () => {
-    const cfg = routerCfg()
-    try {
-      const models = await routerModels(cfg).catch(() => [] as string[])
-      const reply = await routerChat(cfg, [{ role: 'user', content: 'Reply with exactly: pong' }], { maxTokens: 10, timeoutMs: 30_000 })
-      return { ok: true, reply: reply.trim().slice(0, 50), models: models.slice(0, 40) }
-    } catch (e) {
-      return { ok: false, error: (e as Error).message }
-    }
+  ipcMain.handle('router:test', () => brainTest(brainCfg()))
+  ipcMain.handle('voice:test', async () => {
+    const r = await probeLive(settings.getSecret('gemini'), settings.data.liveModel, {
+      generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: settings.data.voice } } } },
+      inputAudioTranscription: {},
+      outputAudioTranscription: {}
+    })
+    if (r.ok && r.model !== settings.data.liveModel) console.log(`[luna] voice test: ${settings.data.liveModel} unavailable, ${r.model} works`)
+    return r
   })
+  ipcMain.handle('chat:history', () =>
+    memory.recentTurns(60).map((t) => ({ from: t.role, text: t.role === 'luna' ? parseChatReply(t.text).text : t.text, ts: t.ts }) satisfies ChatMessage)
+  )
 
   ipcMain.on('drawer:toggle', toggleDrawer)
   ipcMain.on('drawer:hide', hideDrawer)
@@ -594,6 +642,7 @@ function wireIpc(): void {
     return {
       apiKey,
       model: settings.data.liveModel,
+      models: liveModelChain(settings.data.liveModel),
       voice: settings.data.voice,
       systemInstruction: personaPrompt(settings.public(), memory.memoryPrompt(3000), greetings),
       tools: [{ functionDeclarations: decls }],
@@ -629,6 +678,10 @@ function wireIpc(): void {
     fs.existsSync(join(modelDir(), VOSK_MODEL)) ? `luna-model://models/${VOSK_MODEL}` : null
   )
   ipcMain.handle('wake:download', () => downloadWakeModel())
+  ipcMain.on('wake:focus', () => {
+    if (pet && !pet.isVisible()) pet.showInactive()
+    pet?.moveTop()
+  })
 
   // chat + memory
   ipcMain.on('chat:send', (_e, text: string) => void handleChat(String(text).slice(0, 8000)))
@@ -636,10 +689,12 @@ function wireIpc(): void {
   ipcMain.handle('memory:save', (_e, m: { id?: number; category: string; content: string }) => {
     if (m.id) memory.updateMemory(m.id, m.content, m.category)
     else memory.addMemory(m.category, m.content)
+    send('memories-changed')
     return memory.listMemories()
   })
   ipcMain.handle('memory:delete', (_e, id: number) => {
     memory.deleteMemory(id)
+    send('memories-changed')
     return memory.listMemories()
   })
   ipcMain.handle('memory:hygiene', () => hygiene())
@@ -669,7 +724,7 @@ if (!app.requestSingleInstanceLock()) {
     memory = new MemoryStore(join(app.getPath('userData'), 'luna-memory.db'))
     tools = new ToolHost({
       memory,
-      router: routerCfg,
+      chat: brain,
       homeCity: () => settings.data.city,
       spotifyToken: () => settings.getSecret('spotify'),
       showDoc: (d) => {
@@ -719,7 +774,7 @@ if (!app.requestSingleInstanceLock()) {
       webPreferences,
       onKill,
       setBusy,
-      routerCfg,
+      brain,
       register: (w) => {
         extraWindows.push(w)
         w.on('closed', () => extraWindows.splice(extraWindows.indexOf(w), 1))
@@ -730,6 +785,7 @@ if (!app.requestSingleInstanceLock()) {
     })
     ipcMain.handle('startup:get', () => app.getLoginItemSettings().openAtLogin)
     for (const r of ipcReady) r({ tools, send, chat })
+    initDocs(send)
     createPet()
     createDrawer()
     registerHotkeys()
@@ -740,15 +796,14 @@ if (!app.requestSingleInstanceLock()) {
     tray.on('click', () => toggleDrawer())
     buildTrayMenu()
 
-    setInterval(pollCursor, 50)
-    setTimeout(pulse, 3000)
-    setInterval(pulse, 15000)
+    timers.push(setInterval(pollCursor, 50), setTimeout(pulse, 3000), setInterval(pulse, 15000))
 
     screen.on('display-removed', () => pet && setPetBounds(clampInside(pet.getBounds())))
   })
 
   app.on('before-quit', () => {
     quitting = true
+    for (const t of timers) clearInterval(t)
     savePosition()
   })
   app.on('will-quit', () => {

@@ -206,15 +206,21 @@ export class BehaviorEngine {
     }
 
     if (this.rub > 0.4 && this.anger < 0.5 && this.state !== 'sleep') {
-      t.lidBot = Math.max(t.lidBot, 0.6)
-      t.blush = Math.max(t.blush, 0.45)
-      t.mouthCurve = Math.max(t.mouthCurve, 0.8)
+      t.arc = Math.max(t.arc, 1)
+      t.blush = Math.max(t.blush, 0.5)
     }
 
+    // speaking: equalizer on the visor + a gentle squash-and-stretch pulse in the eyes
+    t.eq = this.amp > 0.03 ? 1 : 0
+    t.mouthOpen = this.amp
     if (this.amp > 0.01) {
-      t.mouthOpen = Math.max(t.mouthOpen, this.amp * 0.85)
-      t.mouthW = t.mouthW * (0.82 + this.amp * 0.3)
-      t.browY += this.amp * 0.12
+      t.eyeH *= 1 + this.amp * 0.07
+      t.eyeW *= 1 - this.amp * 0.03
+      t.headY -= this.amp * 0.006
+    }
+    if (this.battery !== null && this.battery < 0.12 && this.state === 'idle' && !this.gestureMood) {
+      t.lidTop = Math.max(t.lidTop, 0.5)
+      t.glow = Math.min(t.glow, 0.6)
     }
 
     this.face.autoBlink = this.state !== 'sleep'
@@ -245,6 +251,12 @@ export class BehaviorEngine {
       ['stretch', 0.4],
       ['sigh', 0.4],
       ['sparkleEyes', 0.6],
+      ['starEyes', 0.5],
+      ['heartEyes', 0.35],
+      ['sideEye', 0.9],
+      ['explore', 1.6],
+      ['vibe', 0.6],
+      ['knockout', 0.12],
       ['hop', this.roaming ? 1.6 : 0]
     ]
     if (this.cursorNear && Math.random() < 0.5) return // just watch the cursor
@@ -345,8 +357,8 @@ export class BehaviorEngine {
     if (this.anger >= 0.75) this.play('fumingStomp', P_POKE)
     else if (this.anger >= 0.5) this.play('angryHuff', P_POKE)
     else if (this.anger >= 0.25) this.play('annoyedGrumble', P_POKE)
-    else if (n >= 2) this.play('flustered', P_POKE)
-    else this.play('giggle', P_POKE)
+    else if (n >= 2) this.play(Math.random() < 0.5 ? 'flinch' : 'flustered', P_POKE)
+    else this.play(Math.random() < 0.3 ? 'flinch' : 'giggle', P_POKE)
   }
 
   /** a hand stroking across the top of the camera frame pets her */
@@ -681,6 +693,83 @@ export const GESTURES: Record<string, GestureFn> = {
     yield 1100
   },
 
+  *starEyes(b) {
+    b.gestureMood = 'starstruck'
+    b.face.kick('squash', -5)
+    b.face.emit('sparkle', { count: 6 })
+    yield 1500
+  },
+
+  *heartEyes(b) {
+    b.gestureMood = 'love'
+    b.face.kick('squash', -4)
+    b.face.emit('heart', { count: 2 })
+    yield 1400
+  },
+
+  *knockout(b) {
+    b.gestureMood = 'knockedOut'
+    b.face.kick('squash', 6)
+    b.face.emit('star', { count: 3 })
+    yield 1300
+    b.gestureMood = 'squint'
+    b.face.blink()
+    yield 260
+    b.face.blink(0.14)
+    yield 300
+  },
+
+  *flinch(b) {
+    b.gestureMood = 'flinch'
+    b.face.kick('squash', 7)
+    yield 520
+    b.gestureMood = 'sheepish'
+    yield 600
+  },
+
+  *sideEye(b) {
+    const dir = Math.random() < 0.5 ? -1 : 1
+    b.gestureMood = 'suspicious'
+    b.ov({ gazeX: dir * 0.75, gazeY: 0.05 })
+    yield 900
+    b.ov({ gazeX: -dir * 0.75, gazeY: 0.05 })
+    yield 800
+    b.ov({ gazeX: dir * 0.2 })
+    yield 300
+  },
+
+  *explore(b) {
+    // scan the desktop left and right like EMO looking around its table
+    b.gestureMood = 'curious'
+    const seq: [number, number, number][] = [
+      [-0.8, 0.1, 650],
+      [-0.8, -0.3, 420],
+      [0.85, 0.05, 750],
+      [0.85, 0.35, 450],
+      [0, -0.1, 400]
+    ]
+    for (const [x, y, ms] of seq) {
+      b.ov({ gazeX: x, gazeY: y, headX: x * 0.01, headTilt: x * 0.05 })
+      yield ms
+    }
+    b.face.blink()
+    yield 200
+  },
+
+  *vibe(b) {
+    // bob to an imaginary beat with happy crescent eyes
+    b.gestureMood = 'hum'
+    for (let i = 0; i < 8; i++) {
+      const s = i % 2 ? 1 : -1
+      b.ov({ headTilt: s * 0.08, headY: -0.012 })
+      b.face.kick('squash', 3.5)
+      if (i % 3 === 0) b.face.emit('note')
+      yield 230
+      b.ov({ headTilt: s * 0.08, headY: 0 })
+      yield 120
+    }
+  },
+
   *hum(b) {
     b.gestureMood = 'hum'
     for (let i = 0; i < 8; i++) {
@@ -945,6 +1034,8 @@ export const GESTURES: Record<string, GestureFn> = {
     }
     b.clearOv()
     b.face.blink()
+    yield 230
+    b.face.blink(0.14)
     b.state = prev
     b.gestureMood = 'sheepish'
     yield 1000

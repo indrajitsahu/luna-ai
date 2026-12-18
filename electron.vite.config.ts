@@ -13,6 +13,11 @@ export default defineConfig({
         '@shared': resolve('src/shared')
       }
     },
-    plugins: [react(), tailwindcss()]
+    plugins: [react(), tailwindcss()],
+    build: {
+      rollupOptions: {
+        input: { index: resolve('src/renderer/index.html'), pet: resolve('src/renderer/pet.html') }
+      }
+    }
   }
 })

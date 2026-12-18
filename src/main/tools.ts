@@ -5,7 +5,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { gateTool, normalize } from '../tools/safetyGate'
 import { getWeather } from '../tools/weather'
-import { routerChat, type RouterConfig } from '../ai/routerClient'
+import type { ChatFn } from '../ai/textBrain'
 import { interviewPrompt, interviewScoringPrompt } from '../ai/prompts'
 import type { MemoryStore } from '../memory/store'
 import type { DocPayload, PendingConfirmation, ToolResult } from '../shared/types'
@@ -14,7 +14,7 @@ export type ToolHandler = (args: Record<string, unknown>) => Promise<ToolResult>
 
 export interface ToolHostDeps {
   memory: MemoryStore
-  router: () => RouterConfig
+  chat: ChatFn
   homeCity: () => string
   spotifyToken: () => string
   showDoc: (d: DocPayload) => void
@@ -416,8 +416,7 @@ export class ToolHost {
   private async generateDoc(request: string, file: string, kind: DocPayload['kind']): Promise<void> {
     try {
       const format = kind === 'html' ? 'a complete standalone HTML document' : kind === 'txt' ? 'plain text' : 'clean GitHub-flavored Markdown'
-      const content = await routerChat(
-        this.deps.router(),
+      const content = await this.deps.chat(
         [
           { role: 'system', content: `You write thorough, accurate, well-structured documents. Output only ${format}, no preamble.` },
           { role: 'user', content: request }
@@ -440,8 +439,7 @@ export class ToolHost {
     try {
       const turns = this.deps.memory.turnsSince(iv.start - 1)
       const transcript = turns.map((t) => `${t.role === 'user' ? 'Candidate' : 'Interviewer'}: ${t.text}`).join('\n')
-      const md = await routerChat(
-        this.deps.router(),
+      const md = await this.deps.chat(
         [{ role: 'user', content: interviewScoringPrompt(iv.topic, iv.difficulty, transcript || '(empty)') }],
         { temperature: 0.3, timeoutMs: 180_000 }
       )

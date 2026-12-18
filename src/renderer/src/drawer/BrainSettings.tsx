@@ -1,0 +1,226 @@
+import { useEffect, useState } from 'react'
+import type { LunaSettings, SecretName, VoiceState } from '@shared/types'
+import { LIVE_MODELS, PROVIDER_IDS, PROVIDERS, type ProviderId } from '@shared/providers'
+import { Card, Section, Toggle, btn } from './ui'
+
+const VOICES = ['Leda', 'Aoede', 'Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir', 'Orus', 'Callirrhoe', 'Autonoe', 'Despina', 'Sulafat']
+
+const input =
+  'w-full min-w-0 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-sm outline-none focus:border-luna/50 disabled:opacity-50'
+
+type Msg = { ok: boolean; text: string } | null
+
+function Status({ msg }: { msg: Msg }) {
+  if (!msg) return null
+  return <div className={`mt-1.5 break-words text-[11px] ${msg.ok ? 'text-emerald-400' : 'text-red-300'}`}>{msg.text}</div>
+}
+
+export function SecretInput({ name, has, hint, onSaved }: { name: SecretName; has: boolean; hint?: string; onSaved?: () => void }) {
+  const [v, setV] = useState('')
+  const [msg, setMsg] = useState('')
+  useEffect(() => setMsg(''), [name])
+  const save = async (value: string): Promise<void> => {
+    const ok = await window.luna.setSecret(name, value)
+    setV('')
+    setMsg(ok ? (value ? 'Saved (encrypted)' : 'Removed') : 'Windows encryption unavailable')
+    if (ok) onSaved?.()
+  }
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between text-xs text-zinc-400">
+        <span>API key</span>
+        <span className={has ? 'text-emerald-400' : 'text-zinc-600'}>{msg || (has ? 'stored, encrypted' : 'not set')}</span>
+      </div>
+      <div className="flex gap-1.5">
+        <input
+          type="password"
+          value={v}
+          onChange={(e) => setV(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && v.trim() && void save(v.trim())}
+          placeholder={has ? '******** (paste to replace)' : 'paste key'}
+          className={input}
+        />
+        <button className={btn} disabled={!v.trim()} onClick={() => void save(v.trim())}>
+          Save
+        </button>
+        {has && (
+          <button className={btn} onClick={() => void save('')}>
+            Clear
+          </button>
+        )}
+      </div>
+      {hint && <div className="mt-0.5 text-[11px] text-zinc-500">{hint}</div>}
+    </div>
+  )
+}
+
+/** Commits on blur or Enter so typing does not spam settings writes. */
+function Committed(props: { value: string; commit: (v: string) => void; list?: string; placeholder?: string; disabled?: boolean }) {
+  const [v, setV] = useState(props.value)
+  useEffect(() => setV(props.value), [props.value])
+  const done = (): void => {
+    if (v.trim() !== props.value) props.commit(v.trim())
+  }
+  return (
+    <input
+      value={v}
+      list={props.list}
+      disabled={props.disabled}
+      placeholder={props.placeholder}
+      onChange={(e) => setV(e.target.value)}
+      onBlur={done}
+      onKeyDown={(e) => e.key === 'Enter' && done()}
+      className={input}
+    />
+  )
+}
+
+function wakeLabel(v: VoiceState): string {
+  switch (v.wake) {
+    case 'listening':
+      return 'Local listener: listening for "Hey Luna"'
+    case 'downloading':
+      return `Downloading offline speech model... ${v.wakeDetail ?? ''}`
+    case 'loading':
+      return 'Local listener: loading model...'
+    case 'error':
+      return `Local listener error: ${v.wakeDetail || 'unknown'}`
+    default:
+      return 'Local listener: paused (resumes when voice is idle and Luna is not muted)'
+  }
+}
+
+export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSettings; patch: (p: Partial<LunaSettings>) => void; voice: VoiceState }) {
+  const [advanced, setAdvanced] = useState(!!s.visionModel || s.textProvider === 'custom')
+  const [textMsg, setTextMsg] = useState<Msg>(null)
+  const [voiceMsg, setVoiceMsg] = useState<Msg>(null)
+  const [testing, setTesting] = useState<'' | 'text' | 'voice'>('')
+  const preset = PROVIDERS[s.textProvider]
+  const has = (n: SecretName): boolean => s.secretsSet.includes(n)
+
+  useEffect(() => setTextMsg(null), [s.textProvider, s.routerModel, s.routerBaseUrl])
+  useEffect(() => setVoiceMsg(null), [s.liveModel, s.hasGeminiKey])
+
+  const pickProvider = (id: ProviderId): void => {
+    const p = PROVIDERS[id]
+    patch({ textProvider: id, routerBaseUrl: p.baseUrl, routerModel: p.model, visionModel: '' })
+    if (id === 'custom') setAdvanced(true)
+  }
+
+  const testText = async (): Promise<void> => {
+    setTesting('text')
+    setTextMsg({ ok: true, text: 'Sending a tiny test request (10s limit)...' })
+    const r = await window.luna.testRouter()
+    setTextMsg(r.ok ? { ok: true, text: `Connected (${String(r.ms)}ms, ${String(r.model)})` } : { ok: false, text: String(r.error) })
+    setTesting('')
+  }
+
+  const testVoice = async (): Promise<void> => {
+    setTesting('voice')
+    setVoiceMsg({ ok: true, text: 'Opening a Live session...' })
+    const r = await window.luna.testVoice()
+    if (r.ok) {
+      const switched = r.model !== s.liveModel
+      setVoiceMsg({ ok: true, text: `Voice Ready (${String(r.model)}, ${String(r.ms)}ms)${switched ? ` - ${s.liveModel} unavailable, Luna falls back to ${String(r.model)} automatically` : ''}` })
+    } else setVoiceMsg({ ok: false, text: `Voice failed: ${String(r.error)}${(r.tried as string[])?.length ? ` (tried ${(r.tried as string[]).join(', ')})` : ''}` })
+    setTesting('')
+  }
+
+  return (
+    <Section title="AI Brain & Voice">
+      <Card>
+        <div className="mb-2 flex items-center justify-between">
+          <div className="text-sm font-medium">Text & Vision Brain</div>
+          <div className="text-[10px] text-zinc-500">Chat, Docs, Memory, Screen</div>
+        </div>
+        <div className="space-y-2.5">
+          <div>
+            <div className="mb-1 text-xs text-zinc-400">1. Provider</div>
+            <select value={s.textProvider} onChange={(e) => pickProvider(e.target.value as ProviderId)} className={input}>
+              {PROVIDER_IDS.map((id) => (
+                <option key={id} value={id}>
+                  {PROVIDERS[id].label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <SecretInput name={preset.secret} has={has(preset.secret)} hint={preset.keyHint} />
+          <div>
+            <div className="mb-1 text-xs text-zinc-400">3. Model</div>
+            <Committed value={s.routerModel} commit={(v) => patch({ routerModel: v || preset.model })} list="brain-models" placeholder={preset.model || 'model id'} />
+            <datalist id="brain-models">
+              {preset.models.map((m) => (
+                <option key={m} value={m} />
+              ))}
+            </datalist>
+          </div>
+          <button className="text-[11px] text-zinc-500 hover:text-zinc-300" onClick={() => setAdvanced(!advanced)}>
+            {advanced ? '- Hide advanced' : '+ Advanced'}
+          </button>
+          {advanced && (
+            <div className="space-y-2 rounded-lg border border-white/5 bg-black/20 p-2">
+              {s.textProvider !== 'google' && (
+                <div>
+                  <div className="mb-1 text-xs text-zinc-400">Base URL{s.textProvider !== 'custom' && ' (preset)'}</div>
+                  <Committed value={s.routerBaseUrl} commit={(v) => patch({ routerBaseUrl: v || preset.baseUrl })} disabled={s.textProvider !== 'custom'} />
+                </div>
+              )}
+              <div>
+                <div className="mb-1 text-xs text-zinc-400">Vision model override</div>
+                <Committed value={s.visionModel} commit={(v) => patch({ visionModel: v })} placeholder="empty = same as Model" />
+              </div>
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <button className={btn} disabled={!!testing} onClick={() => void testText()}>
+              {testing === 'text' ? 'Testing...' : 'Test connection'}
+            </button>
+            <span className="text-[11px] text-zinc-500">
+              {s.textProvider !== 'google' && (s.hasGeminiKey ? 'Falls back to Gemini automatically if this provider fails' : 'Add a Gemini key below for automatic fallback')}
+            </span>
+          </div>
+          <Status msg={textMsg} />
+        </div>
+      </Card>
+
+      <Card>
+        <div className="mb-2 flex items-center justify-between">
+          <div className="text-sm font-medium">Gemini Live Voice</div>
+          <div className="text-[10px] text-zinc-500">Talk, Alt+Space, "Hey Luna"</div>
+        </div>
+        <div className="space-y-2.5">
+          <SecretInput name="gemini" has={s.hasGeminiKey} hint="aistudio.google.com/apikey. Also the automatic fallback brain." />
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <div className="mb-1 text-xs text-zinc-400">Live model</div>
+              <Committed value={s.liveModel} commit={(v) => patch({ liveModel: v || LIVE_MODELS[0] })} list="live-models" />
+              <datalist id="live-models">
+                {LIVE_MODELS.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </div>
+            <div>
+              <div className="mb-1 text-xs text-zinc-400">Voice</div>
+              <select value={s.voice} onChange={(e) => patch({ voice: e.target.value })} className={input}>
+                {[...new Set([s.voice, ...VOICES])].map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="text-[11px] text-zinc-500">If a model is out of quota or unavailable Luna tries {LIVE_MODELS.join(' > ')} automatically.</div>
+          <div className="flex items-center gap-2">
+            <button className={btn} disabled={!!testing || !s.hasGeminiKey} onClick={() => void testVoice()}>
+              {testing === 'voice' ? 'Testing...' : 'Test Voice Connection'}
+            </button>
+            {voice.model && voice.status !== 'off' && <span className="text-[11px] text-zinc-500">session: {voice.model}</span>}
+          </div>
+          <Status msg={voiceMsg} />
+        </div>
+      </Card>
+
+      <Toggle label='Wake word "Hey Luna"' hint={s.wakeWord ? wakeLabel(voice) : 'Runs 100% offline (Vosk). Mic stays on while enabled; muting turns it off.'} on={s.wakeWord} set={(v) => patch({ wakeWord: v })} />
+    </Section>
+  )
+}

@@ -1,7 +1,25 @@
-// Real-time voice brain: Gemini Live over WebSocket, mic in at 16 kHz, audio out at 24 kHz.
-import { GoogleGenAI, Modality, type LiveServerMessage, type Session } from '@google/genai'
+// Real-time voice brain: Gemini Live over a raw BidiGenerateContent WebSocket,
+// mic in at 16 kHz PCM, audio out at 24 kHz PCM. Raw protocol (no SDK) so every close code/reason surfaces.
 import { MicCapture, PcmPlayer, int16ToBase64 } from './audio'
 import type { VoiceConfig, VoiceState, VoiceStatus } from '@shared/types'
+import { LIVE_WS_URL, liveCloseText, liveRetryable } from '@shared/providers'
+
+interface LiveServerMessage {
+  setupComplete?: object
+  serverContent?: {
+    interrupted?: boolean
+    turnComplete?: boolean
+    generationComplete?: boolean
+    modelTurn?: { parts?: { inlineData?: { data?: string; mimeType?: string }; text?: string }[] }
+    inputTranscription?: { text?: string }
+    outputTranscription?: { text?: string }
+  }
+  toolCall?: { functionCalls?: { id?: string; name?: string; args?: Record<string, unknown> }[] }
+  goAway?: object
+}
+
+const SETUP_TIMEOUT = 12_000
+const decoder = new TextDecoder()
 
 const IDLE_MS = 90_000
 
@@ -22,7 +40,8 @@ export class LiveVoice {
   /** extra tool handlers living in the renderer (diagram, vision...) */
   localTools: Record<string, (args: Record<string, unknown>) => Promise<Record<string, unknown>>> = {}
 
-  private session: Session | null = null
+  private ws: WebSocket | null = null
+  model = ''
   private mic = new MicCapture()
   private lastActivity = 0
   private idleTimer = 0
@@ -42,7 +61,7 @@ export class LiveVoice {
   }
 
   emitState(): void {
-    this.ev.state({ status: this.status, bridge: this.bridge.on, interview: this.interview, wake: this.wake, detail: this.detail })
+    this.ev.state({ status: this.status, bridge: this.bridge.on, interview: this.interview, wake: this.wake, detail: this.detail, model: this.model })
   }
 
   get live(): boolean {
@@ -70,42 +89,39 @@ export class LiveVoice {
       return
     }
     this.bridge.max = cfg.alexaMaxTurns
-    try {
-      const ai = new GoogleGenAI({ apiKey: cfg.apiKey })
-      this.closing = false
-      this.session = await ai.live.connect({
-        model: cfg.model,
-        config: {
-          responseModalities: [Modality.AUDIO],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: cfg.voice } } },
-          systemInstruction: cfg.systemInstruction,
-          tools: cfg.tools as never,
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-          contextWindowCompression: { slidingWindow: {} }
-        },
-        callbacks: {
-          onopen: () => {},
-          onmessage: (m: LiveServerMessage) => this.onMessage(m),
-          onerror: (e: ErrorEvent) => {
-            this.ev.error(e.message || 'Gemini Live error')
-            this.setStatus('error', e.message || 'connection error')
-          },
-          onclose: (e: CloseEvent) => {
-            const unexpected = !this.closing
-            this.teardown()
-            if (unexpected && e.reason) {
-              this.ev.error(`Gemini Live closed: ${e.reason}`)
-              this.setStatus('error', e.reason)
-            }
-          }
-        }
-      })
-    } catch (e) {
-      const msg = (e as Error).message
-      this.setStatus('error', msg)
-      this.ev.error(msg)
+    this.closing = false
+    const setup = {
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: cfg.voice } } }
+      },
+      systemInstruction: { parts: [{ text: cfg.systemInstruction }] },
+      tools: cfg.tools,
+      inputAudioTranscription: {},
+      outputAudioTranscription: {},
+      contextWindowCompression: { slidingWindow: {} }
+    }
+    let lastErr = 'no Live model available'
+    for (const model of cfg.models?.length ? cfg.models : [cfg.model]) {
+      const r = await this.open(cfg.apiKey, model, setup)
+      if (r.ok) {
+        this.model = model
+        break
+      }
+      lastErr = liveCloseText(r.code, r.reason)
+      console.warn(`[voice] ${model}: ${lastErr}`)
+      if (this.closing || !liveRetryable(r.code, r.reason)) break
+    }
+    if (!this.ws) {
+      if (this.closing) return this.setStatus('off')
+      this.setStatus('error', lastErr)
+      this.ev.error(`Gemini Live: ${lastErr}`)
       return
+    }
+    if (this.closing) {
+      this.ws.close(1000)
+      this.ws = null
+      return this.setStatus('off')
     }
 
     this.mic.onChunk = (c) => this.onMic(c.pcm, c.rms)
@@ -132,12 +148,69 @@ export class LiveVoice {
     if (firstText) this.sendText(firstText)
   }
 
+  /** Opens the socket and resolves once setupComplete arrives (or with the close code/reason). */
+  private open(apiKey: string, model: string, setup: Record<string, unknown>): Promise<{ ok: boolean; code: number; reason: string }> {
+    return new Promise((resolve) => {
+      const ws = new WebSocket(`${LIVE_WS_URL}?key=${encodeURIComponent(apiKey)}`)
+      ws.binaryType = 'arraybuffer'
+      let settled = false
+      const settle = (r: { ok: boolean; code: number; reason: string }): void => {
+        if (settled) return
+        settled = true
+        window.clearTimeout(timer)
+        resolve(r)
+      }
+      const timer = window.setTimeout(() => {
+        settle({ ok: false, code: 0, reason: `no setupComplete within ${SETUP_TIMEOUT / 1000}s` })
+        ws.close()
+      }, SETUP_TIMEOUT)
+      ws.onopen = () => ws.send(JSON.stringify({ setup: { ...setup, model: `models/${model}` } }))
+      ws.onmessage = (e: MessageEvent) => {
+        let m: LiveServerMessage
+        try {
+          m = JSON.parse(typeof e.data === 'string' ? e.data : decoder.decode(e.data as ArrayBuffer))
+        } catch {
+          return
+        }
+        if (!settled) {
+          if (m.setupComplete) {
+            this.ws = ws
+            settle({ ok: true, code: 0, reason: '' })
+          }
+          return
+        }
+        if (this.ws === ws) this.onMessage(m)
+      }
+      ws.onclose = (e: CloseEvent) => {
+        if (!settled) return settle({ ok: false, code: e.code, reason: e.reason })
+        if (this.ws !== ws) return
+        const unexpected = !this.closing
+        this.teardown()
+        if (unexpected && e.code !== 1000) {
+          const msg = liveCloseText(e.code, e.reason)
+          console.warn('[voice] closed:', msg)
+          this.ev.error(`Gemini Live closed: ${msg}`)
+          this.setStatus('error', msg)
+        }
+      }
+    })
+  }
+
+  private wsSend(msg: Record<string, unknown>): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg))
+  }
+
+  /** Clears a stale error (e.g. after a new key is saved) so the next talk starts fresh. */
+  clearError(): void {
+    if (this.status === 'error') this.setStatus('off')
+  }
+
   private touch(): void {
     this.lastActivity = Date.now()
   }
 
   private onMic(pcm: Int16Array, rms: number): void {
-    if (!this.session) return
+    if (!this.ws) return
     const playing = this.player.playing
     // Alexa bridge runs half-duplex so Luna never hears her own voice as Alexa's reply
     if (this.bridge.on && playing) return
@@ -151,23 +224,18 @@ export class LiveVoice {
       }
     }
     if (rms > 0.02) this.touch()
-    try {
-      this.session.sendRealtimeInput({ audio: { data: int16ToBase64(pcm), mimeType: 'audio/pcm;rate=16000' } })
-    } catch {
-      // socket closing
-    }
+    this.wsSend({ realtimeInput: { audio: { data: int16ToBase64(pcm), mimeType: 'audio/pcm;rate=16000' } } })
   }
 
   sendText(text: string): void {
-    if (!this.session) return
+    if (!this.ws) return
     this.touch()
-    this.session.sendClientContent({ turns: [{ role: 'user', parts: [{ text }] }], turnComplete: true })
+    this.wsSend({ clientContent: { turns: [{ role: 'user', parts: [{ text }] }], turnComplete: true } })
   }
 
   /** Send a JPEG frame (screen watch / read screen). */
   sendImage(base64Jpeg: string): void {
-    if (!this.session) return
-    this.session.sendRealtimeInput({ video: { data: base64Jpeg, mimeType: 'image/jpeg' } })
+    this.wsSend({ realtimeInput: { video: { data: base64Jpeg, mimeType: 'image/jpeg' } } })
   }
 
   private onMessage(m: LiveServerMessage): void {
@@ -242,11 +310,7 @@ export class LiveVoice {
         return { id: c.id, name, response }
       })
     )
-    try {
-      this.session?.sendToolResponse({ functionResponses: responses })
-    } catch {
-      // session closed
-    }
+    this.wsSend({ toolResponse: { functionResponses: responses } })
   }
 
   private async runTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -287,7 +351,7 @@ export class LiveVoice {
     this.mic.stop()
     this.player.stop()
     this.flushTurn()
-    this.session = null
+    this.ws = null
     this.bridge.on = false
     if (this.status !== 'error') this.setStatus('off')
     else this.emitState()
@@ -295,10 +359,10 @@ export class LiveVoice {
 
   stop(): void {
     this.closing = true
-    const s = this.session
+    const ws = this.ws
     this.teardown()
     try {
-      s?.close()
+      ws?.close(1000)
     } catch {
       // ignore
     }

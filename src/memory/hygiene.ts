@@ -1,4 +1,5 @@
-import { extractJson, routerChat, type RouterConfig } from '../ai/routerClient'
+import { extractJson } from '../ai/routerClient'
+import type { ChatFn } from '../ai/textBrain'
 import { MEMORY_CATEGORIES, type HygieneResult, type Memory, type MemoryStore, type Turn } from './store'
 
 export function hygienePrompt(memories: Memory[], turns: Turn[], previousSummary?: string): string {
@@ -36,14 +37,13 @@ export function parseHygiene(text: string): HygieneResult {
 }
 
 /** Distill turns since the last run into memory. Returns number of turns processed. */
-export async function runHygiene(store: MemoryStore, cfg: RouterConfig, day: string): Promise<number> {
+export async function runHygiene(store: MemoryStore, chat: ChatFn, day: string): Promise<number> {
   const since = Number(store.getMeta('hygiene_ts') ?? 0)
   const turns = store.turnsSince(since)
   if (turns.length === 0) return 0
-  const reply = await routerChat(
-    cfg,
+  const reply = await chat(
     [{ role: 'user', content: hygienePrompt(store.listMemories(), turns.slice(-120), store.getDailySummary(day)) }],
-    { json: true, temperature: 0.2 }
+    { json: true, temperature: 0.2, timeoutMs: 30_000 }
   )
   store.applyHygiene(parseHygiene(reply), day)
   store.setMeta('hygiene_ts', String(turns[turns.length - 1].ts))

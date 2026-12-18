@@ -1,11 +1,12 @@
 import { app, safeStorage } from 'electron'
 import { join } from 'node:path'
 import fs from 'node:fs'
-import type { LunaSettings, SecretName } from '../shared/types'
+import { SECRET_NAMES, type LunaSettings, type SecretName } from '../shared/types'
+import { LIVE_MODELS, PROVIDERS } from '../shared/providers'
 
 export const DEFAULT_PRIVACY = ['password', '1password', 'bitwarden', 'keepass', 'lastpass', 'dashlane', 'inprivate', 'incognito', 'private browsing', 'banking', 'bank']
 
-type Stored = Omit<LunaSettings, 'hasGeminiKey' | 'hasRouterKey' | 'hasSpotifyToken'> & { x?: number; y?: number }
+type Stored = Omit<LunaSettings, 'hasGeminiKey' | 'hasRouterKey' | 'hasSpotifyToken' | 'secretsSet'> & { x?: number; y?: number }
 
 const DEFAULTS: Stored = {
   muted: false,
@@ -13,11 +14,12 @@ const DEFAULTS: Stored = {
   size: 280,
   userName: '',
   city: '',
-  liveModel: 'gemini-4-live',
+  liveModel: LIVE_MODELS[0],
+  textProvider: 'freellmapi',
   voice: 'Leda',
   routerBaseUrl: 'http://127.0.0.1:31415/v1',
-  routerModel: 'gemini-3.5-flash',
-  visionModel: 'gemini-3.5-flash',
+  routerModel: PROVIDERS.freellmapi.model,
+  visionModel: '',
   humor: 60,
   playfulness: 70,
   nudge: 40,
@@ -43,7 +45,14 @@ class SettingsStore {
 
   load(): void {
     try {
-      this.data = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(file('luna-settings.json'), 'utf8')) }
+      const raw = JSON.parse(fs.readFileSync(file('luna-settings.json'), 'utf8')) as Partial<Stored>
+      this.data = { ...DEFAULTS, ...raw }
+      // migrate pre-provider settings: the old router fields become the FreeLLMAPI / custom provider
+      if (!raw.textProvider) {
+        this.data.textProvider = (raw.routerBaseUrl ?? DEFAULTS.routerBaseUrl).includes(':31415') ? 'freellmapi' : 'custom'
+        if (raw.visionModel === raw.routerModel) this.data.visionModel = ''
+      }
+      if (!(this.data.textProvider in PROVIDERS)) this.data.textProvider = 'freellmapi'
     } catch {
       this.data = { ...DEFAULTS }
     }
@@ -68,7 +77,8 @@ class SettingsStore {
       ...rest,
       hasGeminiKey: !!this.secrets.gemini,
       hasRouterKey: !!this.secrets.router,
-      hasSpotifyToken: !!this.secrets.spotify
+      hasSpotifyToken: !!this.secrets.spotify,
+      secretsSet: SECRET_NAMES.filter((n) => !!this.secrets[n])
     }
   }
 
@@ -77,6 +87,7 @@ class SettingsStore {
       if (k.startsWith('has')) continue
       const v = p[k]
       if (v === undefined || typeof v !== typeof DEFAULTS[k as keyof Stored]) continue
+      if (k === 'textProvider' && !((v as string) in PROVIDERS)) continue
       ;(this.data as unknown as Record<string, unknown>)[k] = v
     }
     this.data.size = Math.min(520, Math.max(160, Math.round(this.data.size)))

@@ -1,12 +1,14 @@
 // Always-listen "Hey Luna" detector, 100% local (Vosk WASM, grammar-restricted).
 // An energy gate keeps CPU near zero: audio only reaches the recognizer around speech.
 import type { Model } from 'vosk-browser'
+import type { WakeState } from '@shared/types'
 import { MicCapture } from './audio'
 
 const GRAMMAR = JSON.stringify(['hey luna', 'luna', 'hi luna', 'hello luna', 'okay luna', '[unk]'])
 
 export class WakeWord {
-  state: 'off' | 'loading' | 'ready' | 'missing-model' | 'error' = 'off'
+  state: WakeState = 'off'
+  detail = ''
   onWake: () => void = () => {}
   onState: () => void = () => {}
 
@@ -16,22 +18,33 @@ export class WakeWord {
   private preroll: Float32Array[] = []
   private hangover = 0
   private cooldownUntil = 0
+  private wanted = false
 
-  private set(s: WakeWord['state']): void {
+  private set(s: WakeState, detail = ''): void {
     this.state = s
+    this.detail = detail
     this.onState()
   }
 
   async start(): Promise<void> {
-    if (this.mic.active) return
+    this.wanted = true
+    if (this.mic.active || this.state === 'downloading' || this.state === 'loading') return
     try {
       if (!this.model) {
-        const url = await window.luna.wakeModelUrl()
+        let url = await window.luna.wakeModelUrl()
         if (!url) {
-          this.set('missing-model')
-          return
+          // first use: fetch the offline model (~40 MB) with visible progress
+          this.set('downloading', '0%')
+          const off = window.luna.onWakeProgress(({ received, total }) =>
+            this.set('downloading', total ? `${Math.round((received / total) * 100)}%` : `${(received / 1048576).toFixed(1)} MB`)
+          )
+          const r = await window.luna.downloadWakeModel()
+          off()
+          if (!r.ok) throw new Error(`model download failed: ${String(r.error)}`)
+          url = await window.luna.wakeModelUrl()
+          if (!url) throw new Error('model missing after download')
         }
-        this.set('loading')
+        this.set('loading', 'loading speech model')
         const { createModel } = await import('vosk-browser')
         this.model = await createModel(url, -1)
       }
@@ -46,11 +59,17 @@ export class WakeWord {
         })
       }
       this.mic.onChunk = ({ pcm, rms }) => this.feed(pcm, rms)
+      if (!this.wanted) return this.set('off')
       await this.mic.start()
-      this.set('ready')
+      if (!this.wanted) {
+        this.mic.stop()
+        return this.set('off')
+      }
+      this.set('listening')
     } catch (e) {
-      console.warn('[wake] failed:', (e as Error).message)
-      this.set('error')
+      const msg = (e as Error).message || String(e)
+      console.warn('[wake] failed:', msg)
+      this.set('error', /permission|notallowed/i.test(msg) ? 'microphone permission denied' : msg)
     }
   }
 
@@ -71,10 +90,40 @@ export class WakeWord {
     }
   }
 
+  /** Clears an error so the next start retries. */
+  reset(): void {
+    this.stop()
+    this.set('off')
+  }
+
+  /** Soft two-note chime played on detection. */
+  static chime(): void {
+    try {
+      const ctx = new AudioContext()
+      const t = ctx.currentTime
+      for (const [i, f] of [880, 1318.5].entries()) {
+        const o = ctx.createOscillator()
+        const g = ctx.createGain()
+        o.type = 'sine'
+        o.frequency.value = f
+        g.gain.setValueAtTime(0, t + i * 0.11)
+        g.gain.linearRampToValueAtTime(0.12, t + i * 0.11 + 0.02)
+        g.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.11 + 0.35)
+        o.connect(g).connect(ctx.destination)
+        o.start(t + i * 0.11)
+        o.stop(t + i * 0.11 + 0.4)
+      }
+      window.setTimeout(() => void ctx.close(), 800)
+    } catch {
+      // no audio device
+    }
+  }
+
   /** Releases the microphone completely. */
   stop(): void {
+    this.wanted = false
     this.mic.stop()
     this.preroll = []
-    if (this.state !== 'missing-model' && this.state !== 'error') this.set('off')
+    if (this.state === 'listening' || this.state === 'loading') this.set('off')
   }
 }

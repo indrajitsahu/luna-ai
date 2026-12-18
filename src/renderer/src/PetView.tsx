@@ -57,6 +57,7 @@ export function PetView(): React.JSX.Element {
     const voice = new LiveVoice({
       state: (s) => {
         s.wake = wake.state
+        s.wakeDetail = wake.detail
         luna.setVoiceState(s)
         setVoiceStatus(s.status)
         b.setListening(s.status === 'listening' || s.status === 'speaking' || s.status === 'connecting')
@@ -73,9 +74,10 @@ export function PetView(): React.JSX.Element {
     voiceRef.current = voice
 
     const syncWake = (): void => {
-      const want = !!settings?.wakeWord && !settings.muted && voice.status === 'off'
-      if (want && wake.state !== 'ready' && wake.state !== 'loading' && wake.state !== 'missing-model') void wake.start()
-      if (!want && (wake.state === 'ready' || wake.state === 'loading')) wake.stop()
+      // a failed or finished voice session must hand the mic back to the wake listener
+      const want = !!settings?.wakeWord && !settings.muted && (voice.status === 'off' || voice.status === 'error')
+      if (want && wake.state === 'off') void wake.start()
+      if (!want && wake.state !== 'off' && wake.state !== 'error') wake.stop()
     }
     wake.onState = () => {
       voice.wake = wake.state
@@ -83,8 +85,10 @@ export function PetView(): React.JSX.Element {
     }
     wake.onWake = () => {
       wake.stop()
+      WakeWord.chime()
       b.wake()
-      b.setEmotion('curious', 0.8)
+      b.setEmotion('curious', 0.9)
+      luna.wakeFocus()
       void voice.start('wake')
     }
 
@@ -96,6 +100,10 @@ export function PetView(): React.JSX.Element {
 
     const applySettings = (s: LunaSettings): void => {
       const wasMuted = settings?.muted
+      // hot reload: a newly saved key or toggled wake word clears stale errors
+      if (settings && (s.hasGeminiKey !== settings.hasGeminiKey || s.liveModel !== settings.liveModel)) voice.clearError()
+      if (settings && s.wakeWord && !settings.wakeWord && wake.state === 'error') wake.reset()
+      if (!s.wakeWord && wake.state === 'error') wake.reset()
       settings = s
       b.setRoaming(s.roaming)
       b.setMuted(s.muted)
