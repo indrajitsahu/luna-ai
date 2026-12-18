@@ -9,6 +9,9 @@ export interface LunaSettings {
   petVisual: import('./gifs').PetVisual
   gifDir: string
   edgeResize: boolean
+  thinkingHum: boolean
+  ttsProvider: 'gemini' | 'elevenlabs' | 'system'
+  elevenVoiceId: string
   userName: string
   city: string
   liveModel: string
@@ -40,8 +43,8 @@ export interface LunaSettings {
   secretsSet: SecretName[]
 }
 
-export type SecretName = 'gemini' | 'router' | 'spotify' | 'groq' | 'openrouter' | 'openai' | 'custom'
-export const SECRET_NAMES: SecretName[] = ['gemini', 'router', 'spotify', 'groq', 'openrouter', 'openai', 'custom']
+export type SecretName = 'gemini' | 'router' | 'spotify' | 'groq' | 'openrouter' | 'openai' | 'custom' | 'elevenlabs'
+export const SECRET_NAMES: SecretName[] = ['gemini', 'router', 'spotify', 'groq', 'openrouter', 'openai', 'custom', 'elevenlabs']
 
 export interface SystemPulse {
   cpu: number
@@ -148,6 +151,10 @@ export interface LunaApi {
   resizeTo(size: number): void
   petMenu(): void
   listGifs(): Promise<import('./gifs').GifInfo[]>
+  saveSettings(): Promise<{ ok: boolean }>
+  onSettingsUpdated(cb: () => void): () => void
+  tts(text: string): Promise<{ ok: boolean; pcm?: string; error?: string }>
+  listVoices(): Promise<string[]>
   onCursor(cb: (c: CursorInfo) => void): () => void
   onPulse(cb: (p: SystemPulse) => void): () => void
   onKill(cb: () => void): () => void

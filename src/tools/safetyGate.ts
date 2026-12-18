@@ -219,6 +219,8 @@ const AUTO_TOOLS = new Set([
   'start_mock_interview',
   'end_mock_interview',
   'remember_fact',
+  'recall_memory',
+  'update_app_setting',
   'start_alexa_bridge',
   'end_alexa_bridge',
   'confirm_action',

@@ -125,6 +125,13 @@ export function PetView(): React.JSX.Element {
       const wasMuted = settings?.muted
       // hot reload: a newly saved key or toggled wake word clears stale errors
       if (settings && (s.hasGeminiKey !== settings.hasGeminiKey || s.liveModel !== settings.liveModel)) voice.clearError()
+      voice.hum.enabled = s.thinkingHum
+      if (!s.thinkingHum) voice.hum.end()
+      // instant voice switch: reopen the live session so the next sentence uses the new voice
+      if (settings && s.voice !== settings.voice && (voice.live || voice.status === 'connecting')) {
+        const name = s.voice
+        window.setTimeout(() => void voice.reconnect(`[System] Your voice was just changed to ${name}. Say one short, sweet line in your new voice so the user can hear it.`), 500)
+      }
       if (settings && s.wakeWord && !settings.wakeWord && wake.state === 'error') wake.reset()
       if (!s.wakeWord && wake.state === 'error') wake.reset()
       settings = s
@@ -148,6 +155,27 @@ export function PetView(): React.JSX.Element {
 
     luna.getSettings().then(applySettings)
 
+    // read-aloud outside Live: natural Gemini TTS / ElevenLabs voice, system speech only as last resort
+    let sayGen = 0
+    const readAloud = async (text: string): Promise<void> => {
+      if (b.muted || !settings || settings.ttsProvider === 'system') return b.speak(text)
+      const gen = ++sayGen
+      const r = await luna.tts(text)
+      if (gen !== sayGen || voice.live) return
+      if (!r.ok || !r.pcm) {
+        console.warn('[tts]', r.error)
+        return b.speak(text)
+      }
+      voice.player.stop()
+      voice.player.enqueue(r.pcm)
+      luna.setBusy(true)
+      const done = window.setInterval(() => {
+        if (voice.player.playing) return
+        window.clearInterval(done)
+        luna.setBusy(false)
+      }, 250)
+    }
+
     const offs = [
       luna.onSettings(applySettings),
       luna.onCursor((c) => b.onCursor(c)),
@@ -162,7 +190,13 @@ export function PetView(): React.JSX.Element {
       luna.onTrigger((a) => (a === 'sleep' ? luna.setSettings({ muted: !b.muted }) : b.trigger(a))),
       luna.onSay((t) => {
         b.markInput()
-        if (!voice.live) b.speak(t)
+        if (!voice.live) void readAloud(t)
+      }),
+      luna.onSettingsUpdated(() => {
+        // explicit Save: drop stale error banners so the next talk starts clean
+        voice.clearError()
+        if (wake.state === 'error') wake.reset()
+        syncWake()
       }),
       luna.onVoiceCommand((cmd) => {
         if (settings?.muted && cmd.type !== 'stop') {

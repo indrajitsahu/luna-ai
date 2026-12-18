@@ -375,7 +375,7 @@ function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch
     <div className="scroll-thin h-full space-y-5 overflow-y-auto p-3">
       <BrainSettings settings={s} patch={patch} voice={voice} />
 
-      <Section title="General">
+      <Section title="General" save>
         <Toggle label="Mute / Sleep" hint="Cuts the mic and puts Luna to sleep (Alt+Shift+M)" on={s.muted} set={(v) => patch({ muted: v })} />
         <Toggle label="Desktop Roaming" hint="Let Luna hop around on her own" on={s.roaming} set={(v) => patch({ roaming: v })} />
         <Slider label="Size" value={s.size} min={160} max={520} step={10} set={(v) => patch({ size: v })} hint="Ctrl + scroll over Luna also resizes" />
@@ -403,7 +403,7 @@ function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch
         <LazyField label="Home city (weather)" value={s.city} commit={(v) => patch({ city: v })} placeholder="e.g. Bengaluru" />
       </Section>
 
-      <Section title="Personality">
+      <Section title="Personality" save>
         <Slider label="Humor" value={s.humor} set={(v) => patch({ humor: v })} />
         <Slider label="Curiosity / Playfulness" value={s.playfulness} set={(v) => patch({ playfulness: v })} />
         <Slider label="Gentle Nudge" value={s.nudge} set={(v) => patch({ nudge: v })} hint="How much Luna nudges you about breaks, focus and habits" />
@@ -423,7 +423,7 @@ function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch
         </Card>
       </Section>
 
-      <Section title="Alexa bridge">
+      <Section title="Alexa bridge" save>
         <Toggle
           label="Alexa bridge"
           hint='Or say "Luna, talk to Alexa". Luna speaks "Alexa, ..." out loud and relays.'
@@ -433,7 +433,7 @@ function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch
         <Slider label="Max back-and-forth turns" value={s.alexaMaxTurns} min={1} max={10} set={(v) => patch({ alexaMaxTurns: v })} />
       </Section>
 
-      <Section title="Hands & Studio">
+      <Section title="Hands & Studio" save>
         <div className="flex flex-wrap gap-1.5">
           <button className={btn} onClick={() => window.luna.studio.setHandMode('studio')}>
             Open 3D Studio (hands)
@@ -448,12 +448,12 @@ function Settings({ settings: s, patch, voice }: { settings: LunaSettings; patch
         <div className="text-[11px] text-zinc-500">Webcam stays off until you turn it on here or by voice. Esc Esc always turns it off.</div>
       </Section>
 
-      <Section title="System">
+      <Section title="System" save>
         <StartupToggle />
         <Toggle label="Show setup again" hint="Re-run the first-launch setup" on={false} set={() => patch({ onboarded: false })} />
       </Section>
 
-      <Section title="Integrations">
+      <Section title="Integrations" save>
         <div className="text-xs text-zinc-400">Spotify Web API token (optional)</div>
         <SecretInput name="spotify" has={s.hasSpotifyToken} hint="Without it Luna opens a Spotify search instead of playing directly." />
       </Section>

@@ -1,5 +1,6 @@
 // Function declarations exposed to Gemini Live. Schema uses the Gemini OpenAPI subset.
 import { MOODS } from '../pet/expressions'
+import { SETTING_KEYS } from '../shared/settingCommands'
 
 type Schema = {
   type: 'OBJECT' | 'STRING' | 'NUMBER' | 'INTEGER' | 'BOOLEAN' | 'ARRAY'
@@ -106,6 +107,23 @@ export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
     parameters: obj(
       { content: str('one short sentence'), category: str('category', ['personal', 'preferences', 'coding', 'projects', 'habits', 'jokes', 'other']) },
       ['content']
+    )
+  },
+  {
+    name: 'recall_memory',
+    description: 'Search long-term memory for facts about the user related to a topic (instant, local). Use before answering about something they told you earlier.',
+    parameters: obj({ query: str('keywords to search for') }, ['query'])
+  },
+  {
+    name: 'update_app_setting',
+    description:
+      'Change one of Luna\'s own settings and apply it immediately, e.g. "change your voice to Leda" (voice=Leda), "switch to male voice" (voice_gender=male), "turn on wake word" (wake_word=on), "use EMO eyes only" (visual_mode=eyes), "set humor to high" (humor=high).',
+    parameters: obj(
+      {
+        setting: str('which setting', [...SETTING_KEYS]),
+        value: str('new value: on/off, low/medium/high, a number, a voice name, male/female, hybrid/eyes/gifs, small/medium/large...')
+      },
+      ['setting', 'value']
     )
   },
   {

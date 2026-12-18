@@ -28,6 +28,10 @@ export interface HygieneResult {
 
 export class MemoryStore {
   private db: DatabaseSync
+  /** cached prompt blocks keyed by size; cleared on every memory write */
+  private promptCache = new Map<string, string>()
+  private fts = true
+  private recallStmt: ReturnType<DatabaseSync['prepare']> | null = null
 
   constructor(file: string) {
     this.db = new DatabaseSync(file)
@@ -55,6 +59,47 @@ export class MemoryStore {
       );
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `)
+    // full-text index over memories, kept in sync by triggers
+    try {
+      const had = !!this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'memories_fts'").get()
+      this.db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(content, category, content='memories', content_rowid='id', tokenize='unicode61');
+        CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
+          INSERT INTO memories_fts(rowid, content, category) VALUES (new.id, new.content, new.category);
+        END;
+        CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
+          INSERT INTO memories_fts(memories_fts, rowid, content, category) VALUES ('delete', old.id, old.content, old.category);
+        END;
+        CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+          INSERT INTO memories_fts(memories_fts, rowid, content, category) VALUES ('delete', old.id, old.content, old.category);
+          INSERT INTO memories_fts(rowid, content, category) VALUES (new.id, new.content, new.category);
+        END;
+      `)
+      if (!had) this.db.exec("INSERT INTO memories_fts(memories_fts) VALUES ('rebuild')")
+      this.recallStmt = this.db.prepare(
+        'SELECT m.* FROM memories_fts f JOIN memories m ON m.id = f.rowid WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT ?'
+      )
+      // warm the index pages so the first real lookup is instant
+      this.recallStmt.all('"luna"', 1)
+    } catch {
+      this.fts = false
+    }
+  }
+
+  private touched(): void {
+    this.promptCache.clear()
+  }
+
+  /** Memories relevant to some text: FTS5 keyword match (OR of words), best first. */
+  recall(text: string, limit = 6): Memory[] {
+    const words = [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])].slice(0, 12)
+    if (!words.length) return []
+    if (this.fts && this.recallStmt) {
+      const q = words.map((w) => `"${w}"*`).join(' OR ')
+      return this.recallStmt.all(q, limit) as unknown as Memory[]
+    }
+    const like = words.map(() => 'lower(content) LIKE ?').join(' OR ')
+    return this.db.prepare(`SELECT * FROM memories WHERE ${like} ORDER BY updated DESC LIMIT ?`).all(...words.map((w) => `%${w}%`), limit) as unknown as Memory[]
   }
 
   close(): void {
@@ -102,6 +147,7 @@ export class MemoryStore {
     const r = this.db
       .prepare('INSERT INTO memories (category, content, created, updated) VALUES (?, ?, ?, ?)')
       .run(normCategory(category), c, now, now)
+    this.touched()
     return this.getMemory(Number(r.lastInsertRowid))!
   }
 
@@ -115,10 +161,12 @@ export class MemoryStore {
     this.db
       .prepare('UPDATE memories SET content = ?, category = ?, updated = ? WHERE id = ?')
       .run(content.trim(), normCategory(category ?? m.category), Date.now(), id)
+    this.touched()
   }
 
   deleteMemory(id: number): void {
     this.db.prepare('DELETE FROM memories WHERE id = ?').run(id)
+    this.touched()
   }
 
   applyHygiene(r: HygieneResult, day = today()): void {
@@ -137,6 +185,9 @@ export class MemoryStore {
 
   /** Compact memory block for the live system prompt, capped by characters (~4 chars per token). */
   memoryPrompt(maxChars = 3000): string {
+    const key = `${maxChars}:${today()}`
+    const hit = this.promptCache.get(key)
+    if (hit !== undefined) return hit
     const lines: string[] = []
     let used = 0
     const mems = this.db.prepare('SELECT * FROM memories ORDER BY updated DESC').all() as unknown as Memory[]
@@ -148,7 +199,9 @@ export class MemoryStore {
     }
     const summary = this.getDailySummary(today())
     if (summary && used + summary.length + 20 < maxChars) lines.push(`Today so far: ${summary}`)
-    return lines.join('\n')
+    const out = lines.join('\n')
+    this.promptCache.set(key, out)
+    return out
   }
 
   // ---------- daily summaries + meta ----------
@@ -159,6 +212,7 @@ export class MemoryStore {
         'INSERT INTO daily_summaries (day, summary, updated) VALUES (?, ?, ?) ON CONFLICT(day) DO UPDATE SET summary = excluded.summary, updated = excluded.updated'
       )
       .run(day, summary, Date.now())
+    this.touched()
   }
 
   getDailySummary(day: string): string | undefined {

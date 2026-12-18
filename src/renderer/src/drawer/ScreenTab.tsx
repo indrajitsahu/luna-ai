@@ -150,7 +150,7 @@ export function ScreenTab({ settings: s, patch }: { settings: LunaSettings; patc
         ))}
       </Section>
 
-      <Section title="Computer agent">
+      <Section title="Computer agent" save>
         <Card>
           <textarea
             value={task}
@@ -211,7 +211,7 @@ export function ScreenTab({ settings: s, patch }: { settings: LunaSettings; patc
         </Card>
       </Section>
 
-      <Section title="Privacy shield">
+      <Section title="Privacy shield" save>
         <Card>
           <textarea
             value={keywords}

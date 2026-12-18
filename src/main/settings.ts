@@ -15,6 +15,9 @@ const DEFAULTS: Stored = {
   petVisual: 'hybrid',
   gifDir: '',
   edgeResize: false,
+  thinkingHum: true,
+  ttsProvider: 'gemini',
+  elevenVoiceId: '',
   userName: '',
   city: '',
   liveModel: LIVE_MODELS[0],
@@ -91,6 +94,7 @@ class SettingsStore {
       const v = p[k]
       if (v === undefined || typeof v !== typeof DEFAULTS[k as keyof Stored]) continue
       if (k === 'textProvider' && !((v as string) in PROVIDERS)) continue
+      if (k === 'ttsProvider' && !['gemini', 'elevenlabs', 'system'].includes(v as string)) continue
       if (k === 'petVisual' && !['hybrid', 'eyes', 'gifs'].includes(v as string)) continue
       ;(this.data as unknown as Record<string, unknown>)[k] = v
     }

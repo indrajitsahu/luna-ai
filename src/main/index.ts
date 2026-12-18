@@ -29,6 +29,8 @@ import { probeLive } from '../ai/liveProbe'
 import { liveModelChain } from '../shared/providers'
 import { initDocs } from './docs'
 import { initGifs } from './gifs'
+import { settingPatch } from '../shared/settingCommands'
+import { GEMINI_TTS_MODELS, elevenTts, geminiTts } from '../ai/tts'
 import { CHAT_MOODS, parseChatReply } from '../ai/chatReply'
 import { personaPrompt } from '../ai/prompts'
 import { TOOL_DECLARATIONS } from '../tools/definitions'
@@ -432,6 +434,15 @@ function setMuted(m: boolean): void {
   broadcastSettings()
 }
 
+let ttsModel = ''
+
+function applySettings(patch: Partial<LunaSettings>): void {
+  const prevSize = settings.data.size
+  settings.patch(patch)
+  if (settings.data.size !== prevSize) resizeTo(settings.data.size)
+  broadcastSettings()
+}
+
 function showPetMenu(): void {
   if (!pet) return
   const d = settings.data
@@ -572,7 +583,8 @@ async function handleChat(text: string): Promise<void> {
       role: t.role === 'user' ? ('user' as const) : ('assistant' as const),
       content: t.text
     }))
-    const sys = `${personaPrompt(settings.public(), memory.memoryPrompt())}\n\nYou are in text chat right now. Answer helpfully; Markdown is fine. Keep it short unless asked for detail.\nStart every reply with one mood tag that fits how you feel answering, exactly like [mood:happy]. Allowed moods: ${CHAT_MOODS.join(', ')}.\nIf the user asks you to write, draft or create a document, reply with a short confirmation and then a line [doc:<short title>] on its own; the document is written for you.`
+    const related = memory.recall(text, 6).map((m) => `- [${m.category}] ${m.content}`)
+    const sys = `${personaPrompt(settings.public(), memory.memoryPrompt())}${related.length ? `\n\nMOST RELEVANT TO THIS MESSAGE\n${related.join('\n')}` : ''}\n\nYou are in text chat right now. Answer helpfully; Markdown is fine. Keep it short unless asked for detail.\nStart every reply with one mood tag that fits how you feel answering, exactly like [mood:happy]. Allowed moods: ${CHAT_MOODS.join(', ')}.\nIf the user asks you to write, draft or create a document, reply with a short confirmation and then a line [doc:<short title>] on its own; the document is written for you.`
     const raw = await brain([{ role: 'system', content: sys }, ...history], { temperature: 0.7, timeoutMs: 20_000 })
     const { text: reply, mood, doc } = parseChatReply(raw)
     if (mood) pet?.webContents.send('trigger', `mood:${mood}`)
@@ -629,11 +641,45 @@ let lastGreetingPending = false
 
 function wireIpc(): void {
   ipcMain.handle('settings:get', () => settings.public())
-  ipcMain.on('settings:set', (_e, patch: Partial<LunaSettings>) => {
-    const prevSize = settings.data.size
-    settings.patch(patch)
-    if (settings.data.size !== prevSize) resizeTo(settings.data.size)
+  ipcMain.on('settings:set', (_e, patch: Partial<LunaSettings>) => applySettings(patch))
+  // explicit Save: persist and tell every window (clears stale errors without a restart)
+  ipcMain.handle('settings:save', () => {
+    settings.save()
     broadcastSettings()
+    send('settings:updated')
+    return { ok: true }
+  })
+  ipcMain.handle('tts:speak', async (_e, text: string) => {
+    const t = String(text ?? '').slice(0, 1200)
+    try {
+      if (settings.data.ttsProvider === 'elevenlabs') return { ok: true, pcm: await elevenTts(settings.getSecret('elevenlabs'), settings.data.elevenVoiceId, t) }
+      if (settings.data.ttsProvider === 'gemini') {
+        const models = ttsModel ? [ttsModel, ...GEMINI_TTS_MODELS.filter((m) => m !== ttsModel)] : GEMINI_TTS_MODELS
+        const r = await geminiTts(settings.getSecret('gemini'), t, settings.data.voice, models)
+        ttsModel = r.model
+        return { ok: true, pcm: r.pcm }
+      }
+      return { ok: false, error: 'system voice selected' }
+    } catch (e) {
+      console.warn('[tts]', (e as Error).message)
+      return { ok: false, error: (e as Error).message }
+    }
+  })
+  // optional: newer API versions list prebuilt voices; the picker falls back to presets
+  ipcMain.handle('voices:list', async () => {
+    const key = settings.getSecret('gemini')
+    if (!key) return []
+    try {
+      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/voices?type=prebuilt', {
+        headers: { 'x-goog-api-key': key },
+        signal: AbortSignal.timeout(5000)
+      })
+      if (!r.ok) return []
+      const j = (await r.json()) as { voices?: { name?: string; voiceName?: string }[] }
+      return (j.voices ?? []).map((v) => String(v.voiceName ?? v.name ?? '').split('/').pop()).filter(Boolean)
+    } catch {
+      return []
+    }
   })
   ipcMain.handle('secrets:set', (_e, name: SecretName, value: string) => {
     if (!SECRET_NAMES.includes(name)) return false
@@ -799,6 +845,18 @@ if (!app.requestSingleInstanceLock()) {
         if (list.length) showDrawer(false)
       }
     })
+    tools.extra.update_app_setting = async (a) => {
+      const r = settingPatch(String(a.setting ?? ''), a.value, settings.public())
+      if ('error' in r) return { ok: false, error: r.error }
+      applySettings(r.patch)
+      send('settings:updated')
+      return { ok: true, applied: r.patch }
+    }
+    tools.extra.recall_memory = async (a) => {
+      const t = performance.now()
+      const found = memory.recall(String(a.query ?? ''), 8)
+      return { ok: true, ms: +(performance.now() - t).toFixed(2), memories: found.map((m) => `[${m.category}] ${m.content}`) }
+    }
 
     // only mic/camera and screen capture (itself gated by the recorder) are granted
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {

@@ -1,14 +1,46 @@
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 export const btn =
   'rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1.5 text-xs hover:border-luna/40 hover:bg-luna/10 disabled:opacity-40'
 
-export function Section({ title, children }: { title: string; children: ReactNode }) {
+export function Section({ title, children, save, validate }: { title: string; children: ReactNode; save?: boolean; validate?: boolean }) {
   return (
     <section className="space-y-2">
       <h3 className="text-[11px] uppercase tracking-widest text-zinc-500">{title}</h3>
       {children}
+      {save && <SaveButton validate={validate} />}
     </section>
+  )
+}
+
+/** Commits any field being edited, persists, broadcasts to every window, then validates in the background. */
+export function SaveButton({ validate }: { validate?: boolean }) {
+  const [st, setSt] = useState<{ kind: 'idle' | 'saving' | 'saved' | 'warn'; text?: string }>({ kind: 'idle' })
+  const save = async (): Promise<void> => {
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    setSt({ kind: 'saving' })
+    await new Promise((r) => setTimeout(r, 60))
+    await window.luna.saveSettings()
+    setSt({ kind: 'saved' })
+    if (validate) {
+      const r = await window.luna.testRouter()
+      if (!r.ok) return setSt({ kind: 'warn', text: `Saved. Text brain check failed: ${String(r.error)}` })
+    }
+    setTimeout(() => setSt((s) => (s.kind === 'saved' ? { kind: 'idle' } : s)), 1800)
+  }
+  return (
+    <div className="flex items-center justify-end gap-2">
+      {st.kind === 'warn' && <span className="min-w-0 flex-1 break-words text-[11px] text-amber-300">{st.text}</span>}
+      <button
+        onClick={() => void save()}
+        disabled={st.kind === 'saving'}
+        className={`rounded-lg border px-3 py-1.5 text-xs transition ${
+          st.kind === 'saved' ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300' : 'border-white/10 bg-white/[0.04] hover:border-luna/40 hover:bg-luna/10'
+        }`}
+      >
+        {st.kind === 'saving' ? 'Saving...' : st.kind === 'saved' ? 'Saved' : 'Save'}
+      </button>
+    </div>
   )
 }
 

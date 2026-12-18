@@ -3,6 +3,7 @@
 import { MicCapture, PcmPlayer, int16ToBase64 } from './audio'
 import type { VoiceConfig, VoiceState, VoiceStatus } from '@shared/types'
 import { LIVE_WS_URL, liveCloseText, liveRetryable } from '@shared/providers'
+import { ThinkingHum } from './thinkingHum'
 
 interface LiveServerMessage {
   setupComplete?: object
@@ -37,6 +38,9 @@ export class LiveVoice {
   interview = false
   wake: VoiceState['wake'] = 'off'
   readonly player = new PcmPlayer()
+  readonly hum = new ThinkingHum()
+  /** the user said something (or a tool is running) and Luna has not started answering yet */
+  private awaiting = false
   /** extra tool handlers living in the renderer (diagram, vision...) */
   localTools: Record<string, (args: Record<string, unknown>) => Promise<Record<string, unknown>>> = {}
 
@@ -224,6 +228,11 @@ export class LiveVoice {
       }
     }
     if (rms > 0.02) this.touch()
+    // thinking hum: the user stopped talking and no answer audio yet; their voice cancels it
+    if (this.awaiting && !playing) {
+      if (rms > 0.035) this.hum.end()
+      else this.hum.begin()
+    }
     this.wsSend({ realtimeInput: { audio: { data: int16ToBase64(pcm), mimeType: 'audio/pcm;rate=16000' } } })
   }
 
@@ -242,18 +251,25 @@ export class LiveVoice {
     const sc = m.serverContent
     if (sc) {
       if (sc.interrupted) {
+        this.awaiting = false
+        this.hum.end()
         this.player.stop()
         this.ev.userSpeech()
       }
       for (const part of sc.modelTurn?.parts ?? []) {
         const d = part.inlineData
         if (d?.data && d.mimeType?.startsWith('audio/')) {
+          if (this.awaiting || this.hum.active) {
+            this.awaiting = false
+            this.hum.end()
+          }
           this.player.enqueue(d.data)
           if (this.status !== 'speaking') this.setStatus('speaking')
           this.touch()
         }
       }
       if (sc.inputTranscription?.text) {
+        this.awaiting = true
         this.userText += sc.inputTranscription.text
         this.ev.transcript('user', this.userText, false)
         this.touch()
@@ -263,6 +279,10 @@ export class LiveVoice {
         this.ev.transcript('luna', this.lunaText, false)
       }
       if (sc.turnComplete || sc.generationComplete) this.flushTurn()
+      if (sc.turnComplete) {
+        this.awaiting = false
+        this.hum.end()
+      }
       if (sc.turnComplete) {
         window.setTimeout(() => {
           if (this.status === 'speaking' && !this.player.playing) this.setStatus('listening')
@@ -297,6 +317,11 @@ export class LiveVoice {
   }
 
   private async onToolCalls(calls: { id?: string; name?: string; args?: Record<string, unknown> }[]): Promise<void> {
+    // mood changes are instant; anything else is a real wait worth humming through
+    if (calls.some((c) => c.name !== 'set_pet_mood')) {
+      this.awaiting = true
+      this.hum.begin()
+    }
     const responses = await Promise.all(
       calls.map(async (c) => {
         const name = c.name ?? ''
@@ -347,6 +372,8 @@ export class LiveVoice {
   }
 
   private teardown(): void {
+    this.awaiting = false
+    this.hum.end()
     window.clearInterval(this.idleTimer)
     this.mic.stop()
     this.player.stop()
@@ -355,6 +382,14 @@ export class LiveVoice {
     this.bridge.on = false
     if (this.status !== 'error') this.setStatus('off')
     else this.emitState()
+  }
+
+  /** Reopen the session so a new voice/model applies to the very next sentence. */
+  async reconnect(note?: string): Promise<void> {
+    if (!this.live && this.status !== 'connecting') return
+    if (this.connecting) await this.connecting
+    this.stop()
+    await this.start('click', note)
   }
 
   stop(): void {

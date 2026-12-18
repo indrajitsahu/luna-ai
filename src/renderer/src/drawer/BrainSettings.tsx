@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import type { LunaSettings, SecretName, VoiceState } from '@shared/types'
 import { LIVE_MODELS, PROVIDER_IDS, PROVIDERS, type ProviderId } from '@shared/providers'
+import { VOICE_PRESETS } from '@shared/voices'
 import { Card, Section, Toggle, btn } from './ui'
 
-const VOICES = ['Leda', 'Aoede', 'Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir', 'Orus', 'Callirrhoe', 'Autonoe', 'Despina', 'Sulafat']
 
 const input =
   'w-full min-w-0 rounded-lg border border-white/10 bg-black/40 px-2.5 py-1.5 text-sm outline-none focus:border-luna/50 disabled:opacity-50'
@@ -37,6 +37,7 @@ export function SecretInput({ name, has, hint, onSaved }: { name: SecretName; ha
           value={v}
           onChange={(e) => setV(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && v.trim() && void save(v.trim())}
+          onBlur={() => v.trim() && void save(v.trim())}
           placeholder={has ? '******** (paste to replace)' : 'paste key'}
           className={input}
         />
@@ -95,11 +96,18 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
   const [textMsg, setTextMsg] = useState<Msg>(null)
   const [voiceMsg, setVoiceMsg] = useState<Msg>(null)
   const [testing, setTesting] = useState<'' | 'text' | 'voice'>('')
+  const [extraVoices, setExtraVoices] = useState<string[]>([])
+  const [sayMsg, setSayMsg] = useState('')
   const preset = PROVIDERS[s.textProvider]
   const has = (n: SecretName): boolean => s.secretsSet.includes(n)
 
   useEffect(() => setTextMsg(null), [s.textProvider, s.routerModel, s.routerBaseUrl])
   useEffect(() => setVoiceMsg(null), [s.liveModel, s.hasGeminiKey])
+  // optional: voices Google lists for this key beyond the presets
+  useEffect(() => {
+    if (!s.hasGeminiKey) return
+    void window.luna.listVoices().then((v) => setExtraVoices(v.filter((n) => !VOICE_PRESETS.some((p) => p.name === n))))
+  }, [s.hasGeminiKey])
 
   const pickProvider = (id: ProviderId): void => {
     const p = PROVIDERS[id]
@@ -127,7 +135,7 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
   }
 
   return (
-    <Section title="AI Brain & Voice">
+    <Section title="AI Brain & Voice" save validate>
       <Card>
         <div className="mb-2 flex items-center justify-between">
           <div className="text-sm font-medium">Text & Vision Brain</div>
@@ -203,9 +211,26 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
             <div>
               <div className="mb-1 text-xs text-zinc-400">Voice</div>
               <select value={s.voice} onChange={(e) => patch({ voice: e.target.value })} className={input}>
-                {[...new Set([s.voice, ...VOICES])].map((v) => (
-                  <option key={v}>{v}</option>
+                {(['female', 'male'] as const).map((g) => (
+                  <optgroup key={g} label={g === 'female' ? 'Female (Sweet / Warm 25-30yo)' : 'Male (Warm 25-30yo)'}>
+                    {VOICE_PRESETS.filter((v) => v.gender === g).map((v) => (
+                      <option key={v.name} value={v.name}>
+                        {v.name} - {v.feel}
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
+                {[...new Set([...extraVoices, s.voice])].filter((n) => !VOICE_PRESETS.some((p) => p.name === n)).length > 0 && (
+                  <optgroup label="More voices">
+                    {[...new Set([...extraVoices, s.voice])]
+                      .filter((n) => !VOICE_PRESETS.some((p) => p.name === n))
+                      .map((n) => (
+                        <option key={n} value={n}>
+                          {n}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
               </select>
             </div>
           </div>
@@ -220,6 +245,48 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
         </div>
       </Card>
 
+      <Card>
+        <div className="mb-2 flex items-center justify-between">
+          <div className="text-sm font-medium">Read-aloud voice</div>
+          <div className="text-[10px] text-zinc-500">Chat replies when Live is not running</div>
+        </div>
+        <div className="space-y-2.5">
+          <select value={s.ttsProvider} onChange={(e) => patch({ ttsProvider: e.target.value as LunaSettings['ttsProvider'] })} className={input}>
+            <option value="gemini">Gemini TTS - same natural voice as Live ({s.voice})</option>
+            <option value="elevenlabs">ElevenLabs (paid, your own voice ID)</option>
+            <option value="system">Windows system voice (robotic, offline)</option>
+          </select>
+          {s.ttsProvider === 'elevenlabs' && (
+            <>
+              <SecretInput name="elevenlabs" has={has('elevenlabs')} hint="elevenlabs.io > Profile > API key" />
+              <div>
+                <div className="mb-1 text-xs text-zinc-400">Voice ID</div>
+                <Committed value={s.elevenVoiceId} commit={(v) => patch({ elevenVoiceId: v })} placeholder="e.g. from elevenlabs.io > Voices > ID" />
+              </div>
+            </>
+          )}
+          <div className="flex items-center gap-2">
+            <button
+              className={btn}
+              onClick={() => {
+                setSayMsg('Speaking...')
+                window.luna.say("Hey! This is how I sound when I read things out to you.")
+                setTimeout(() => setSayMsg(''), 3000)
+              }}
+            >
+              Test read-aloud
+            </button>
+            <span className="text-[11px] text-zinc-500">{sayMsg || 'Falls back to the system voice if the provider fails'}</span>
+          </div>
+        </div>
+      </Card>
+
+      <Toggle
+        label="Thinking hum"
+        hint="A soft, warm hum while Luna waits on a tool or a slow answer (fades out the moment she speaks)"
+        on={s.thinkingHum}
+        set={(v) => patch({ thinkingHum: v })}
+      />
       <Toggle label='Wake word "Hey Luna"' hint={s.wakeWord ? wakeLabel(voice) : 'Runs 100% offline (Vosk). Mic stays on while enabled; muting turns it off.'} on={s.wakeWord} set={(v) => patch({ wakeWord: v })} />
     </Section>
   )
