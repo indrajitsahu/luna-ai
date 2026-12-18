@@ -9,5 +9,5 @@
     "esModuleInterop": true,
     "types": ["node"]
   },
-  "include": ["electron.vite.config.ts", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "src/tools/**/*", "src/ai/**/*", "src/memory/**/*", "src/pet/expressions.ts", "src/vision/**/*", "src/screen/**/*", "src/agent/**/*.ts", "tests/**/*"]
+  "include": ["src/pet/gifScheduler.ts", "electron.vite.config.ts", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "src/tools/**/*", "src/ai/**/*", "src/memory/**/*", "src/pet/expressions.ts", "src/vision/**/*", "src/screen/**/*", "src/agent/**/*.ts", "tests/**/*"]
 }

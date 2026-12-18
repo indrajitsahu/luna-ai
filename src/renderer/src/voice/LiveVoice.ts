@@ -44,6 +44,8 @@ export class LiveVoice {
   readonly hum = new ThinkingHum()
   /** the user said something (or a tool is running) and Luna has not started answering yet */
   private awaiting = false
+  /** latest mic loudness (RMS), read by the pet's audio wave */
+  micLevel = 0
   /** Google Search grounding collected over the current turn, reported once at its end */
   private grounding = { sources: new Map<string, { title: string; uri: string }>(), queries: new Set<string>() }
   /** extra tool handlers living in the renderer (diagram, vision...) */
@@ -219,6 +221,7 @@ export class LiveVoice {
   }
 
   private onMic(pcm: Int16Array, rms: number): void {
+    this.micLevel = rms
     if (!this.ws) return
     const playing = this.player.playing
     // Alexa bridge runs half-duplex so Luna never hears her own voice as Alexa's reply

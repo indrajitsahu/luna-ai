@@ -62,6 +62,55 @@ const SPRING_CFG: Partial<Record<Key, [number, number]>> = {
 
 const clamp = (v: number, a: number, b: number): number => Math.min(b, Math.max(a, v))
 
+type Pt = [number, number]
+
+/**
+ * EMO pillow squircle through four corner points (tl, tr, br, bl): smooth super-elliptic corners
+ * and edges that bow out slightly, so a slanted top edge still has soft rounded corners.
+ */
+export function squirclePath(c: CanvasRenderingContext2D, pts: [Pt, Pt, Pt, Pt], r: number, bulge: number): void {
+  const n = pts.length
+  const cx = pts.reduce((a, p) => a + p[0], 0) / n
+  const cy = pts.reduce((a, p) => a + p[1], 0) / n
+  const toward = (a: Pt, b: Pt, d: number): Pt => {
+    const dx = b[0] - a[0]
+    const dy = b[1] - a[1]
+    const l = Math.hypot(dx, dy) || 1
+    const k = Math.min(d, l * 0.48) / l
+    return [a[0] + dx * k, a[1] + dy * k]
+  }
+  // corner i spans A (on edge to previous) .. B (on edge to next)
+  const A: Pt[] = []
+  const B: Pt[] = []
+  for (let i = 0; i < n; i++) {
+    A.push(toward(pts[i], pts[(i + n - 1) % n], r))
+    B.push(toward(pts[i], pts[(i + 1) % n], r))
+  }
+  const K = 0.8 // > 0.552 (circle): flatter, squircle-like corners
+  c.beginPath()
+  c.moveTo(B[0][0], B[0][1])
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n
+    // edge B[i] -> A[j], bowed outward from the centre
+    const mx = (B[i][0] + A[j][0]) / 2
+    const my = (B[i][1] + A[j][1]) / 2
+    const ex = A[j][0] - B[i][0]
+    const ey = A[j][1] - B[i][1]
+    const el = Math.hypot(ex, ey) || 1
+    let nx = -ey / el
+    let ny = ex / el
+    if (nx * (mx - cx) + ny * (my - cy) < 0) {
+      nx = -nx
+      ny = -ny
+    }
+    c.quadraticCurveTo(mx + nx * bulge, my + ny * bulge, A[j][0], A[j][1])
+    // corner A[j] -> B[j] around pts[j]
+    const P = pts[j]
+    c.bezierCurveTo(A[j][0] + (P[0] - A[j][0]) * K, A[j][1] + (P[1] - A[j][1]) * K, B[j][0] + (P[0] - B[j][0]) * K, B[j][1] + (P[1] - B[j][1]) * K, B[j][0], B[j][1])
+  }
+  c.closePath()
+}
+
 /** Visor size as a fraction of the window; the GIF layer in PetView uses the same box. */
 export const HEAD_W = 0.8
 export const HEAD_H = 0.72
@@ -216,7 +265,6 @@ export class FaceEngine {
     this.drawHead(rgb, glow)
     this.drawBlush(v('blush'))
     this.drawEyes(rgb, glow)
-    this.drawEqualizer(rgb, glow)
     ctx.restore()
 
     this.drawFirefly()
@@ -287,13 +335,13 @@ export class FaceEngine {
     // perspective: eye on the gaze side grows a little
     const persp = 1 + clamp(gx, -1, 1) * side * 0.09
     const asym = side > 0 ? 1 + v('eyeAsym') : 1 - v('eyeAsym') * 0.5
-    const hw = 0.075 * S * Math.max(0.2, v('eyeW')) * persp * asym
-    const hh = 0.11 * S * Math.max(0.2, v('eyeH')) * persp * asym
+    const hw = 0.112 * S * Math.max(0.2, v('eyeW')) * persp * asym
+    const hh = 0.09 * S * Math.max(0.2, v('eyeH')) * persp * asym
     // squash & stretch along saccade direction
     const sx = 1 + clamp(Math.abs(gvx) * 0.016 - Math.abs(gvy) * 0.007, -0.15, 0.25)
     const sy = 1 + clamp(Math.abs(gvy) * 0.016 - Math.abs(gvx) * 0.007, -0.15, 0.25)
     return {
-      x: side * 0.17 * S * v('eyeGap') + gx * 0.07 * S,
+      x: side * 0.168 * S * v('eyeGap') + gx * 0.06 * S,
       y: -0.025 * S + gy * 0.055 * S,
       hw,
       hh,
@@ -329,31 +377,50 @@ export class FaceEngine {
 
       if (eyeAlpha > 0.01) {
         e.globalAlpha = eyeAlpha
+        // fluid corner deformation: local +x is the inner side. curious/listening (lidAsym) drops the
+        // inner top corner of one eye into a soft slant; lidTilt slants both (angry inner-down, sad outer-down)
+        const m = Math.min(hw, hh)
+        const asymDrop = side < 0 ? Math.max(0, v('lidAsym')) : Math.max(0, -v('lidAsym'))
+        const tilt = v('lidTilt')
+        const dIn = clamp((asymDrop * 1.7 + Math.max(0, tilt) * 0.55) * hh, 0, hh * 0.9)
+        const dOut = clamp(Math.max(0, -tilt) * 0.55 * hh, 0, hh * 0.9)
+        const r = m * clamp(v('eyeRound') * 1.35, 0.2, 0.95)
+        const shape = (k: number, oy = 0): void =>
+          squirclePath(
+            e,
+            [
+              [-hw * k, (-hh + dOut) * k + oy],
+              [hw * k, (-hh + dIn) * k + oy],
+              [hw * k, hh * k + oy],
+              [-hw * k, hh * k + oy]
+            ],
+            r * k,
+            m * 0.06 * k
+          )
+        // OLED depth: darker cyan bezel, bright core blurred into it
+        const [cr, cg, cb] = rgb.split(',').map(Number)
+        e.fillStyle = `rgb(${Math.round(cr * 0.74)},${Math.round(cg * 0.74)},${Math.round(cb * 0.74)})`
+        shape(1)
+        e.fill()
+        e.save()
+        e.shadowColor = `rgb(${rgb})`
+        e.shadowBlur = m * 0.32 * this.dpr
         e.fillStyle = `rgb(${rgb})`
-        e.beginPath()
-        e.roundRect(-hw, -hh, hw * 2, hh * 2, Math.min(hw, hh) * clamp(v('eyeRound'), 0.1, 1) * 2)
+        shape(0.8, -hh * 0.03)
         e.fill()
-
-        // highlights
+        e.restore()
         e.globalCompositeOperation = 'source-atop'
-        e.fillStyle = 'rgba(255,255,255,0.55)'
-        e.beginPath()
-        e.arc(-hw * 0.38, -hh * 0.5, Math.min(hw, hh) * 0.22, 0, Math.PI * 2)
-        e.fill()
-        e.fillStyle = 'rgba(255,255,255,0.3)'
-        e.beginPath()
-        e.arc(-hw * 0.05, -hh * 0.2, Math.min(hw, hh) * 0.1, 0, Math.PI * 2)
-        e.fill()
 
         // eyelids carve the shape
         e.globalCompositeOperation = 'destination-out'
         e.globalAlpha = 1
         e.fillStyle = '#000'
-        const lidTop = clamp(v('lidTop') + (side < 0 ? Math.max(0, v('lidAsym')) : Math.max(0, -v('lidAsym'))), 0, 1.05)
+        const lidTop = clamp(v('lidTop'), 0, 1.05)
         const top = lidTop + (1.06 - lidTop) * blink
         if (top > 0.005) {
           const tilt = v('lidTilt') * hh * 0.9
-          const base = -hh + top * hh * 2.1
+          // starts just above the eye so a resting lid does not shave the rounded corners
+          const base = -hh * 1.08 + top * hh * 2.16
           const sag = v('lidSag') * hh * 0.6 * Math.min(1, top * 2)
           e.beginPath()
           e.moveTo(-hw - 2, -hh * 3)
@@ -386,7 +453,7 @@ export class FaceEngine {
         // EMO closed eye: a thin glowing line where the lids meet
         const closed = clamp((top - 0.82) / 0.2, 0, 1)
         if (closed > 0.01) {
-          const y = -hh + Math.min(top, 1) * hh * 2.1 - hh * 0.04
+          const y = -hh * 1.08 + Math.min(top, 1) * hh * 2.16 - hh * 0.04
           e.globalAlpha = eyeAlpha * closed
           e.fillStyle = `rgb(${rgb})`
           e.beginPath()
@@ -472,33 +539,6 @@ export class FaceEngine {
     ctx.shadowColor = `rgba(${rgb},0.85)`
     ctx.shadowBlur = 0.055 * S * this.dpr * glow
     ctx.drawImage(this.eyeCanvas, 0, 0)
-    ctx.restore()
-  }
-
-  /** Glowing equalizer along the bottom edge of the visor, only while Luna is speaking. */
-  private drawEqualizer(rgb: string, glow: number): void {
-    const eq = clamp(this.get('eq'), 0, 1)
-    if (eq < 0.02) return
-    const { ctx, S } = this
-    const level = clamp(this.get('mouthOpen'), 0, 1)
-    const bars = 9
-    const gap = 0.018 * S
-    const bw = 0.012 * S
-    const y0 = 0.2 * S
-    ctx.save()
-    ctx.globalAlpha = eq
-    ctx.fillStyle = `rgb(${rgb})`
-    ctx.shadowColor = `rgba(${rgb},0.9)`
-    ctx.shadowBlur = 0.03 * S * glow
-    for (let i = 0; i < bars; i++) {
-      const c = i - (bars - 1) / 2
-      const env = 1 - Math.abs(c) / ((bars + 1) / 2)
-      const n = 0.5 + 0.5 * Math.sin(this.time * (13 + i * 2.3) + i * 1.7) * Math.sin(this.time * 5.1 + i)
-      const h = Math.max(0.006 * S, (0.012 + level * env * (0.35 + 0.65 * n) * 0.07) * S)
-      ctx.beginPath()
-      ctx.roundRect(c * gap - bw / 2, y0 - h / 2, bw, h, bw / 2)
-      ctx.fill()
-    }
     ctx.restore()
   }
 

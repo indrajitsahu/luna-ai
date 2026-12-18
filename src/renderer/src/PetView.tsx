@@ -7,10 +7,11 @@ import { HandTracker } from './vision/HandTracker'
 import { handCommand, type HandCommand } from '@shared/handCommands'
 import { ScreenRecorder } from './screen/Recorder'
 import type { LunaSettings, ScreenState, VoiceStatus } from '@shared/types'
-import { gifBucket, pickGif, type GifInfo, type GifMood, type PetVisual } from '@shared/gifs'
+import { gifBucket, type GifInfo, type GifMood, type PetVisual } from '@shared/gifs'
+import { GifScheduler } from '@pet/gifScheduler'
+import { AudioWave, type WaveLevels } from '@pet/AudioWave'
 
 const FADE_MS = 380
-const MIN_GIF_MS = 3500
 
 // the GIF layer sits exactly over the visor drawn by FaceEngine
 const VISOR: React.CSSProperties = {
@@ -55,8 +56,11 @@ export function PetView(): React.JSX.Element {
   const [muted, setMutedState] = useState(false)
   const [edgeResize, setEdgeResize] = useState(false)
   const [visual, setVisual] = useState<PetVisual>('hybrid')
-  // one GIF at a time: src is only set while it is (or is fading) on screen
-  const [gif, setGif] = useState<{ src: string | null; shown: boolean }>({ src: null, shown: false })
+  // GIF layers: a fresh <img> per showing (never a reused, possibly paused element); at most two
+  // exist while one crossfades over the other
+  const [layers, setLayers] = useState<{ key: number; src: string; shown: boolean }[]>([])
+  const wave = useRef<WaveLevels>({ level: () => 0, active: () => false })
+  const waveSource = useRef<WaveLevels>({ level: () => wave.current.level(), active: () => wave.current.active() }).current
   const sizeRef = useRef(280)
   const playRef = useRef<{ until: number; mood: GifMood | null }>({ until: 0, mood: null })
   const resizing = useRef<{ x: number; y: number; size: number } | null>(null)
@@ -248,20 +252,26 @@ export function PetView(): React.JSX.Element {
       b.attachDeviceMotion()
     ]
 
-    // ---------- EMO eyes <-> GIF director ----------
-    let cur: { url: string; mood: GifMood; at: number } | null = null
-    let fadeTimer = 0
+    // ---------- Siri wave: mic while listening, Luna's voice while she talks ----------
+    wave.current = {
+      level: () => Math.max(voice.player.level(), voice.status === 'listening' && !voice.player.playing ? Math.min(1, voice.micLevel * 7) : 0),
+      active: () => voice.status === 'listening' || voice.status === 'speaking' || voice.player.playing
+    }
+
+    // ---------- EMO eyes <-> GIF director (rotation lives in GifScheduler) ----------
+    const sched = new GifScheduler()
+    let seq = 0
     let nextPlay = performance.now() + 25_000 + Math.random() * 30_000
-    const showGif = (g: GifInfo | null): void => {
-      window.clearTimeout(fadeTimer)
-      if (!g) {
-        setGif((v) => ({ ...v, shown: false }))
-        fadeTimer = window.setTimeout(() => setGif({ src: null, shown: false }), FADE_MS)
-        return
-      }
-      // fade the old one out first so only one GIF is ever decoded
-      setGif((v) => ({ ...v, shown: false }))
-      fadeTimer = window.setTimeout(() => setGif({ src: g.url, shown: false }), cur ? FADE_MS : 0)
+    let last = { voice: false, mode: '', muted: false }
+    const showGif = (g: GifInfo): void => {
+      const key = ++seq
+      // unique URL per showing: a brand-new decode that starts animating from frame one
+      setLayers((ls) => [...ls.filter((l) => l.shown).slice(-1), { key, src: `${g.url}?k=${key}`, shown: false }])
+    }
+    const hideGif = (): void => {
+      const upTo = seq
+      setLayers((ls) => ls.map((l) => ({ ...l, shown: false })))
+      window.setTimeout(() => setLayers((ls) => ls.filter((l) => l.key > upTo)), FADE_MS)
     }
     const director = window.setInterval(() => {
       const mode = settings?.petVisual ?? 'hybrid'
@@ -276,23 +286,15 @@ export function PetView(): React.JSX.Element {
       if (mode === 'hybrid' && !want && !voiceOn && b.state === 'idle' && !b.gestureName && t > nextPlay && gifs.length) {
         const moods: GifMood[] = ['play', 'eat', 'calm', 'idle', 'happy']
         play.mood = moods[Math.floor(Math.random() * moods.length)]
-        play.until = t + 7000 + Math.random() * 5000
+        play.until = t + 9000 + Math.random() * 6000
         nextPlay = t + 40_000 + Math.random() * 50_000
       }
       if (!want && t < play.until) want = play.mood
-      if (!want) {
-        // talking interrupts immediately; otherwise let the GIF breathe a little
-        if (cur && (voiceOn || mode === 'eyes' || t - cur.at > MIN_GIF_MS)) {
-          cur = null
-          showGif(null)
-        }
-        return
-      }
-      if (cur && (cur.mood === want || t - cur.at < MIN_GIF_MS)) return
-      const g = pickGif(gifs, want, cur?.url)
-      if (!g) return
-      showGif(g)
-      cur = { url: g.url, mood: want, at: t }
+      const urgent = voiceOn !== last.voice || mode !== last.mode || b.muted !== last.muted || mode === 'eyes'
+      last = { voice: voiceOn, mode, muted: b.muted }
+      const d = sched.update(gifs, want, t, urgent)
+      if (d === null) hideGif()
+      else if (d) showGif(d)
     }, 200)
 
     const ro = new ResizeObserver(() => face.resize())
@@ -307,7 +309,6 @@ export function PetView(): React.JSX.Element {
       ro.disconnect()
       window.clearInterval(ampTimer)
       window.clearInterval(director)
-      window.clearTimeout(fadeTimer)
       voice.stop()
       wake.stop()
       hands?.stop()
@@ -382,8 +383,9 @@ export function PetView(): React.JSX.Element {
 
   const live = voiceStatus === 'listening' || voiceStatus === 'speaking'
   const recSecs = Math.max(0, Math.floor((now - scr.recordingStart) / 1000))
-  const gifOnly = visual === 'gifs' && !!gif.src
-  const eyesHidden = gif.shown || gifOnly
+  const gifOnly = visual === 'gifs' && layers.length > 0
+  const gifShown = layers.some((l) => l.shown)
+  const eyesHidden = gifShown || gifOnly
   const btn =
     'absolute bottom-[5%] grid h-7 w-7 place-items-center rounded-full border border-white/10 bg-black/75 opacity-0 transition-opacity duration-300 group-hover:opacity-100'
 
@@ -399,23 +401,29 @@ export function PetView(): React.JSX.Element {
         onPointerCancel={onPointerUp}
         onWheel={onWheel}
       />
-      {gif.src && (
+      {layers.map((l) => (
         <img
-          src={gif.src}
+          key={l.key}
+          src={l.src}
           alt=""
           draggable={false}
-          onLoad={() => setGif((v) => ({ ...v, shown: true }))}
+          onLoad={() => {
+            setLayers((ls) => ls.map((x) => (x.key === l.key ? { ...x, shown: true } : x)))
+            // the old GIF goes once the new one has faded in over it
+            window.setTimeout(() => setLayers((ls) => ls.filter((x) => x.key >= l.key)), FADE_MS + 50)
+          }}
           className="pointer-events-none absolute object-contain"
           style={{
             ...VISOR,
             background: '#ffdfa9',
             border: '1px solid rgba(255,255,255,0.08)',
-            opacity: gif.shown ? 1 : 0,
-            transform: `scale(${gif.shown ? 1 : 1.05})`,
+            opacity: l.shown ? 1 : 0,
+            transform: `scale(${l.shown ? 1 : 1.04})`,
             transition: `opacity ${FADE_MS}ms ease, transform ${FADE_MS}ms ease`
           }}
         />
-      )}
+      ))}
+      <AudioWave source={waveSource} overGif={gifShown || gifOnly} style={VISOR} />
       <button
         title={muted ? 'Unmute' : 'Mute'}
         onPointerDown={(e) => e.stopPropagation()}
