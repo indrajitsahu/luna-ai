@@ -73,6 +73,8 @@ export async function brainChat(cfg: BrainConfig, messages: ChatMessage[], opts:
         return { text, provider: 'google', model: m, fallback: true, ms: Date.now() - t0, primaryError }
       } catch (err) {
         last = err
+        // one quota covers every Gemini model: stop at the first 429 instead of walking the chain
+        if (/\b429\b|quota|resource.?exhausted/i.test((err as Error).message)) break
       }
     }
     throw new Error(`${primaryError} (Gemini fallback also failed: ${(last as Error).message})`)

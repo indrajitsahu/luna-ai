@@ -27,7 +27,7 @@ import { runHygiene } from '../memory/hygiene'
 import type { ChatMessage as LlmMessage } from '../ai/routerClient'
 import { brainChat, brainTest, type BrainConfig, type BrainOptions, type ChatFn } from '../ai/textBrain'
 import { probeLive } from '../ai/liveProbe'
-import { GEMINI_FALLBACK, liveModelChain } from '../shared/providers'
+import { GEMINI_FALLBACK, PROVIDERS, liveModelChain } from '../shared/providers'
 import { devEnv, loadDevEnv } from './devEnv'
 import { detectLanguage, languageNote } from '../shared/language'
 import { connectSpotify, SpotifyClient, type SpotifyTokens } from './spotify'
@@ -36,7 +36,9 @@ import { parseSearchTag, tavilySearch, wikipediaSearch, type WebResult } from '.
 import { initDocs } from './docs'
 import { initGifs } from './gifs'
 import { settingPatch } from '../shared/settingCommands'
-import { GEMINI_TTS_MODELS, elevenTts, geminiTts } from '../ai/tts'
+import { GEMINI_TTS_MODELS, azureTts, elevenTts, geminiTts, groqTranscribe } from '../ai/tts'
+import { findVoice, neuralVoice } from '../shared/voices'
+import { toneParams } from '../shared/voiceTone'
 import { CHAT_MOODS, parseChatReply } from '../ai/chatReply'
 import { personaPrompt } from '../ai/prompts'
 import { TOOL_DECLARATIONS } from '../tools/definitions'
@@ -102,6 +104,18 @@ function brainCfg(): BrainConfig {
 
 /** Unified text brain with silent Gemini fallback; every text/vision feature goes through here. */
 export const brain: ChatFn = async (messages: LlmMessage[], opts: BrainOptions = {}) => (await brainChat(brainCfg(), messages, opts)).text
+
+/** Gemini Live quota cooldown (set by the voice engine): Gemini TTS / text are skipped meanwhile */
+let liveQuotaUntil = 0
+const quotaOut = (): boolean => Date.now() < liveQuotaUntil
+
+/** The text brain for the quota fallback: a non-Google provider with a key, else the normal one. */
+function fallbackBrainCfg(): BrainConfig {
+  const c = brainCfg()
+  if (c.provider !== 'google') return c
+  const alt = (['groq', 'openrouter', 'freellmapi', 'openai'] as const).find((p) => settings.getSecret(p === 'freellmapi' ? 'router' : p))
+  return alt ? { ...c, provider: alt, model: PROVIDERS[alt].model } : c
+}
 
 function brainReady(): boolean {
   const c = brainCfg()
@@ -640,31 +654,7 @@ async function handleChat(text: string): Promise<void> {
   }
   pet?.webContents.send('trigger', 'gesture:think')
   try {
-    const history = memory.recentTurns(16).map((t) => ({
-      role: t.role === 'user' ? ('user' as const) : ('assistant' as const),
-      content: t.text
-    }))
-    const related = memory.recall(text, 6).map((m) => `- [${m.category}] ${m.content}`)
-    const sys = `${personaPrompt(settings.public(), memory.memoryPrompt())}${related.length ? `\n\nMOST RELEVANT TO THIS MESSAGE\n${related.join('\n')}` : ''}\n\nYou are in text chat right now. Answer helpfully; Markdown is fine. Keep it short unless asked for detail.\nStart every reply with one mood tag that fits how you feel answering, exactly like [mood:happy]. Allowed moods: ${CHAT_MOODS.join(', ')}.\nIf the user asks you to write, draft or create a document, reply with a short confirmation and then a line [doc:<short title>] on its own; the document is written for you.`
-    const google = settings.data.textProvider === 'google'
-    let sources: WebSource[] = []
-    const searchNote = google
-      ? ''
-      : `\nToday is ${new Date().toDateString()}. If answering needs current or exact facts from the web (prices, news, weather, scores, latest versions or docs), reply with ONLY [search: <short web query>] and nothing else; you will get the results.`
-    const msgs: LlmMessage[] = [{ role: 'system', content: sys + searchNote }, ...history]
-    let raw = await brain(msgs, { temperature: 0.7, timeoutMs: 25_000, search: true, onSources: (s) => (sources = s) })
-    const q = google ? null : parseSearchTag(raw)
-    if (q) {
-      chat('system', `Searching the web: ${q}`)
-      const r = await searchWeb(q)
-      sources = r.sources
-      const found = r.ok ? (r.answer ? `Search answer (${r.engine}):\n${r.answer}` : `Search results:\n${r.results}`) : `Search failed: ${r.error}`
-      raw = await brain([{ role: 'system', content: sys }, ...history, { role: 'system', content: `${found}\n\nAnswer the user's last message using these results. Do not ask to search again. ${languageNote(detectLanguage(text))}` }], {
-        temperature: 0.5,
-        timeoutMs: 25_000
-      })
-    }
-    const { text: reply, mood, doc } = parseChatReply(raw.replace(/^\s*(\[mood:[^\]]*\]\s*)?\[search:[^\]]*\]\s*/i, '$1'))
+    const { reply, mood, doc, sources } = await composeReply(text, brainCfg(), false)
     if (mood) pet?.webContents.send('trigger', `mood:${mood}`)
     if (doc) void tools.run('generate_document', { request: `${doc}. The user's request: ${text}`, filename: `${doc}.md` })
     memory.addTurn(sessionId, 'luna', reply)
@@ -674,6 +664,47 @@ async function handleChat(text: string): Promise<void> {
   } catch (e) {
     chat('system', `Text brain error: ${(e as Error).message}`)
     pet?.webContents.send('trigger', 'mood:confused')
+  }
+}
+
+/** One reply from the text brain (persona, memory, web search tag). voice=true keeps it short and spoken. */
+async function composeReply(text: string, cfg: BrainConfig, voice: boolean): Promise<{ reply: string; mood?: string; doc?: string; sources: WebSource[] }> {
+  {
+    const history = memory.recentTurns(16).map((t) => ({
+      role: t.role === 'user' ? ('user' as const) : ('assistant' as const),
+      content: t.text
+    }))
+    const related = memory.recall(text, 6).map((m) => `- [${m.category}] ${m.content}`)
+    const mode = voice
+      ? 'You are talking out loud right now (voice). Reply in 1-3 short spoken sentences, no Markdown, no lists, no emoji.'
+      : 'You are in text chat right now. Answer helpfully; Markdown is fine. Keep it short unless asked for detail.'
+    const sys = `${personaPrompt(settings.public(), memory.memoryPrompt())}${related.length ? `\n\nMOST RELEVANT TO THIS MESSAGE\n${related.join('\n')}` : ''}\n\n${mode}\nStart every reply with one mood tag that fits how you feel answering, exactly like [mood:happy]. Allowed moods: ${CHAT_MOODS.join(', ')}.\nIf the user asks you to write, draft or create a document, reply with a short confirmation and then a line [doc:<short title>] on its own; the document is written for you.`
+    const google = cfg.provider === 'google'
+    let sources: WebSource[] = []
+    const searchNote = google
+      ? ''
+      : `\nToday is ${new Date().toDateString()}. If answering needs current or exact facts from the web (prices, news, weather, scores, latest versions or docs), reply with ONLY [search: <short web query>] and nothing else; you will get the results.`
+    const msgs: LlmMessage[] = [{ role: 'system', content: sys + searchNote }, ...history]
+    // while the Gemini quota cools down the voice fallback never calls Gemini behind the scenes
+    const noFallback = voice && quotaOut()
+    let raw = (await brainChat(cfg, msgs, { temperature: 0.7, timeoutMs: 25_000, search: !noFallback, noFallback, onSources: (s) => (sources = s) })).text
+    const q = google ? null : parseSearchTag(raw)
+    if (q) {
+      chat('system', `Searching the web: ${q}`)
+      const r = await searchWeb(q)
+      sources = r.sources
+      const found = r.ok ? (r.answer ? `Search answer (${r.engine}):\n${r.answer}` : `Search results:\n${r.results}`) : `Search failed: ${r.error}`
+      if (!voice) chat('system', `Searching the web: ${q}`)
+      raw = (
+        await brainChat(cfg, [{ role: 'system', content: sys }, ...history, { role: 'system', content: `${found}\n\nAnswer the user's last message using these results. Do not ask to search again. ${languageNote(detectLanguage(text))}` }], {
+          temperature: 0.5,
+          timeoutMs: 25_000,
+          noFallback
+        })
+      ).text
+    }
+    const { text: reply, mood, doc } = parseChatReply(raw.replace(/^\s*(\[mood:[^\]]*\]\s*)?\[search:[^\]]*\]\s*/i, '$1'))
+    return { reply, mood, doc, sources }
   }
 }
 
@@ -729,7 +760,16 @@ function wireIpc(): void {
   })
   ipcMain.handle('tts:speak', async (_e, text: string) => {
     const t = String(text ?? '').slice(0, 1200)
+    const p = settings.data.ttsProvider
     try {
+      // neural is the default, and the stand-in for Gemini TTS while the Gemini quota cools down
+      if (p === 'neural' || (p === 'gemini' && quotaOut())) {
+        const key = settings.getSecret('azure')
+        const region = settings.public().azureRegion
+        if (!key || !region) return { ok: false, error: 'no neural voice key: using the Windows voice' }
+        const s = settings.data
+        return { ok: true, pcm: await azureTts(key, region, t, neuralVoice(detectLanguage(t), findVoice(s.voice)?.gender ?? 'female'), toneParams(50, 50, s.voicePace).rate) }
+      }
       if (settings.data.ttsProvider === 'elevenlabs') return { ok: true, pcm: await elevenTts(settings.getSecret('elevenlabs'), settings.data.elevenVoiceId, t) }
       if (settings.data.ttsProvider === 'gemini') {
         const models = ttsModel ? [ttsModel, ...GEMINI_TTS_MODELS.filter((m) => m !== ttsModel)] : GEMINI_TTS_MODELS
@@ -766,6 +806,28 @@ function wireIpc(): void {
     return ok
   })
   ipcMain.handle('router:test', () => brainTest(brainCfg()))
+  ipcMain.on('voice:quota', (_e, until: number) => {
+    liveQuotaUntil = Number(until) || 0
+  })
+  ipcMain.handle('stt:transcribe', async (_e, pcm: string) => {
+    const key = settings.getSecret('groq')
+    if (!key) return { ok: false, error: 'no Groq key' }
+    try {
+      return { ok: true, text: await groqTranscribe(key, Buffer.from(String(pcm), 'base64')) }
+    } catch (e) {
+      return { ok: false, error: (e as Error).message }
+    }
+  })
+  ipcMain.handle('voice:fallbackTurn', async (_e, text: string) => {
+    const t = String(text ?? '').slice(0, 2000)
+    if (!t.trim()) return { ok: false, error: 'empty' }
+    try {
+      const r = await composeReply(t, fallbackBrainCfg(), true)
+      return { ok: true, text: r.reply, mood: r.mood, sources: r.sources }
+    } catch (e) {
+      return { ok: false, error: (e as Error).message }
+    }
+  })
   ipcMain.handle('voice:test', async () => {
     const r = await probeLive(settings.getSecret('gemini'), settings.data.liveModel, {
       generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: settings.data.voice } } } },

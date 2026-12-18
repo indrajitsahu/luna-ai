@@ -26,3 +26,11 @@ export function voiceForGender(gender: 'female' | 'male', current: string): stri
   if (findVoice(current)?.gender === gender) return findVoice(current)!.name
   return VOICE_PRESETS.find((v) => v.gender === gender)!.name
 }
+
+/** Microsoft neural voices (the same family Edge reads aloud with), picked by language and Luna's gender. */
+export function neuralVoice(lang: 'Odia' | 'Hindi' | 'Hinglish' | 'English' | null, gender: 'female' | 'male'): { name: string; locale: string } {
+  const f = gender === 'female'
+  if (lang === 'Odia') return { name: f ? 'or-IN-SubhasiniNeural' : 'or-IN-SukantNeural', locale: 'or-IN' }
+  if (lang === 'Hindi') return { name: f ? 'hi-IN-SwaraNeural' : 'hi-IN-MadhurNeural', locale: 'hi-IN' }
+  return { name: f ? 'en-IN-NeerjaNeural' : 'en-IN-PrabhatNeural', locale: 'en-IN' }
+}

@@ -252,10 +252,21 @@ export function BrainSettings({ settings: s, patch, voice }: { settings: LunaSet
         </div>
         <div className="space-y-2.5">
           <select value={s.ttsProvider} onChange={(e) => patch({ ttsProvider: e.target.value as LunaSettings['ttsProvider'] })} className={input}>
-            <option value="gemini">Gemini TTS - same natural voice as Live ({s.voice})</option>
+            <option value="neural">Neural voices (Microsoft / Edge family, Azure free tier) - default</option>
+            <option value="gemini">Gemini TTS - same voice as Live ({s.voice}), uses Gemini quota</option>
             <option value="elevenlabs">ElevenLabs (paid, your own voice ID)</option>
             <option value="system">Windows system voice (robotic, offline)</option>
           </select>
+          {s.ttsProvider === 'neural' && (
+            <>
+              <SecretInput name="azure" has={has('azure')} hint="Azure portal > Speech service (Free F0: 500k characters a month) > Keys and Endpoint > Key 1" />
+              <div>
+                <div className="mb-1 text-xs text-zinc-400">Region</div>
+                <Committed value={s.azureRegion} commit={(v) => patch({ azureRegion: v.trim().toLowerCase() })} placeholder="e.g. centralindia, eastus" />
+              </div>
+              <div className="text-[11px] text-zinc-500">Voice follows the language you speak (English, Hindi, Odia) and Luna's female / male voice. Without a key Luna uses the Windows voice. Also used when Gemini Live runs out of quota.</div>
+            </>
+          )}
           {s.ttsProvider === 'elevenlabs' && (
             <>
               <SecretInput name="elevenlabs" has={has('elevenlabs')} hint="elevenlabs.io > Profile > API key" />

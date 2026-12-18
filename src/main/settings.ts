@@ -7,7 +7,7 @@ import { LIVE_MODELS, PROVIDERS } from '../shared/providers'
 
 export const DEFAULT_PRIVACY = ['password', '1password', 'bitwarden', 'keepass', 'lastpass', 'dashlane', 'inprivate', 'incognito', 'private browsing', 'banking', 'bank']
 
-type Stored = Omit<LunaSettings, 'hasGeminiKey' | 'hasRouterKey' | 'hasSpotifyToken' | 'secretsSet'> & { x?: number; y?: number }
+type Stored = Omit<LunaSettings, 'hasGeminiKey' | 'hasRouterKey' | 'hasSpotifyToken' | 'secretsSet'> & { x?: number; y?: number; ttsV2?: boolean }
 
 const DEFAULTS: Stored = {
   muted: false,
@@ -17,7 +17,10 @@ const DEFAULTS: Stored = {
   gifDir: '',
   edgeResize: false,
   thinkingHum: true,
-  ttsProvider: 'gemini',
+  // neural voices by default: Gemini TTS shares the Live quota, so it is opt-in
+  ttsProvider: 'neural',
+  azureRegion: '',
+  ttsV2: true,
   elevenVoiceId: '',
   spotifyClientId: '',
   voiceSoftness: 50,
@@ -65,6 +68,11 @@ class SettingsStore {
         if (raw.visionModel === raw.routerModel) this.data.visionModel = ''
       }
       if (!(this.data.textProvider in PROVIDERS)) this.data.textProvider = 'freellmapi'
+      // one-time: the old Gemini TTS default moves to neural voices (an explicit choice later is kept)
+      if (!raw.ttsV2) {
+        if (this.data.ttsProvider === 'gemini') this.data.ttsProvider = 'neural'
+        this.data.ttsV2 = true
+      }
     } catch {
       this.data = { ...DEFAULTS }
     }
@@ -84,11 +92,12 @@ class SettingsStore {
   }
 
   public(): LunaSettings {
-    const { x: _x, y: _y, ...rest } = this.data
+    const { x: _x, y: _y, ttsV2: _v, ...rest } = this.data
     return {
       ...rest,
       routerBaseUrl: rest.routerBaseUrl || devEnv('ROUTER_BASE_URL'),
       spotifyClientId: rest.spotifyClientId || devEnv('SPOTIFY_CLIENT_ID'),
+      azureRegion: rest.azureRegion || devEnv('AZURE_SPEECH_REGION'),
       hasGeminiKey: this.has('gemini'),
       hasRouterKey: this.has('router'),
       hasSpotifyToken: !!this.secrets.spotify,
@@ -102,7 +111,7 @@ class SettingsStore {
       const v = p[k]
       if (v === undefined || typeof v !== typeof DEFAULTS[k as keyof Stored]) continue
       if (k === 'textProvider' && !((v as string) in PROVIDERS)) continue
-      if (k === 'ttsProvider' && !['gemini', 'elevenlabs', 'system'].includes(v as string)) continue
+      if (k === 'ttsProvider' && !['neural', 'gemini', 'elevenlabs', 'system'].includes(v as string)) continue
       if (k === 'petVisual' && !['hybrid', 'eyes', 'gifs'].includes(v as string)) continue
       ;(this.data as unknown as Record<string, unknown>)[k] = v
     }

@@ -10,7 +10,9 @@ export interface LunaSettings {
   gifDir: string
   edgeResize: boolean
   thinkingHum: boolean
-  ttsProvider: 'gemini' | 'elevenlabs' | 'system'
+  ttsProvider: 'neural' | 'gemini' | 'elevenlabs' | 'system'
+  /** Azure Speech region for the neural voices, e.g. centralindia */
+  azureRegion: string
   elevenVoiceId: string
   /** Spotify app Client ID (public in PKCE, not a secret) */
   spotifyClientId: string
@@ -50,8 +52,8 @@ export interface LunaSettings {
   secretsSet: SecretName[]
 }
 
-export type SecretName = 'gemini' | 'router' | 'spotify' | 'groq' | 'openrouter' | 'openai' | 'custom' | 'elevenlabs' | 'tavily'
-export const SECRET_NAMES: SecretName[] = ['gemini', 'router', 'spotify', 'groq', 'openrouter', 'openai', 'custom', 'elevenlabs', 'tavily']
+export type SecretName = 'gemini' | 'router' | 'spotify' | 'groq' | 'openrouter' | 'openai' | 'custom' | 'elevenlabs' | 'tavily' | 'azure'
+export const SECRET_NAMES: SecretName[] = ['gemini', 'router', 'spotify', 'groq', 'openrouter', 'openai', 'custom', 'elevenlabs', 'tavily', 'azure']
 
 export interface SystemPulse {
   cpu: number
@@ -167,6 +169,12 @@ export interface LunaApi {
   saveSettings(): Promise<{ ok: boolean }>
   onSettingsUpdated(cb: () => void): () => void
   tts(text: string): Promise<{ ok: boolean; pcm?: string; error?: string }>
+  /** fallback voice: 16 kHz PCM16 (base64) to text via Groq Whisper; ok:false when no Groq key */
+  transcribe(pcm: string): Promise<{ ok: boolean; text?: string; error?: string }>
+  /** fallback voice: one spoken turn through the text brain (never Gemini when quota is out) */
+  fallbackTurn(text: string): Promise<{ ok: boolean; text?: string; mood?: string; sources?: WebSource[]; error?: string }>
+  /** Gemini Live quota cooldown end (ms epoch), so speech skips Gemini TTS meanwhile */
+  voiceQuota(until: number): void
   listVoices(): Promise<string[]>
   openLink(url: string): void
   spotifyStatus(): Promise<{ connected: boolean; user?: string; error?: string }>

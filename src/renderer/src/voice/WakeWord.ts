@@ -30,26 +30,9 @@ export class WakeWord {
     this.wanted = true
     if (this.mic.active || this.state === 'downloading' || this.state === 'loading') return
     try {
-      if (!this.model) {
-        let url = await window.luna.wakeModelUrl()
-        if (!url) {
-          // first use: fetch the offline model (~40 MB) with visible progress
-          this.set('downloading', '0%')
-          const off = window.luna.onWakeProgress(({ received, total }) =>
-            this.set('downloading', total ? `${Math.round((received / total) * 100)}%` : `${(received / 1048576).toFixed(1)} MB`)
-          )
-          const r = await window.luna.downloadWakeModel()
-          off()
-          if (!r.ok) throw new Error(`model download failed: ${String(r.error)}`)
-          url = await window.luna.wakeModelUrl()
-          if (!url) throw new Error('model missing after download')
-        }
-        this.set('loading', 'loading speech model')
-        const { createModel } = await import('vosk-browser')
-        this.model = await createModel(url, -1)
-      }
+      await this.loadModel()
       if (!this.rec) {
-        this.rec = new this.model.KaldiRecognizer(16000, GRAMMAR)
+        this.rec = new this.model!.KaldiRecognizer(16000, GRAMMAR)
         this.rec.on('result', (msg) => {
           const text = ((msg as unknown as { result?: { text?: string } }).result?.text ?? '').toLowerCase()
           if (/\bluna\b/.test(text) && Date.now() > this.cooldownUntil) {
@@ -71,6 +54,57 @@ export class WakeWord {
       console.warn('[wake] failed:', msg)
       this.set('error', /permission|notallowed/i.test(msg) ? 'microphone permission denied' : msg)
     }
+  }
+
+  private async loadModel(): Promise<void> {
+    if (this.model) return
+    let url = await window.luna.wakeModelUrl()
+    if (!url) {
+      this.set('downloading', '0%')
+      const off = window.luna.onWakeProgress(({ received, total }) =>
+        this.set('downloading', total ? `${Math.round((received / total) * 100)}%` : `${(received / 1048576).toFixed(1)} MB`)
+      )
+      const r = await window.luna.downloadWakeModel()
+      off()
+      if (!r.ok) throw new Error(`model download failed: ${String(r.error)}`)
+      url = await window.luna.wakeModelUrl()
+      if (!url) throw new Error('model missing after download')
+    }
+    this.set('loading', 'loading speech model')
+    const { createModel } = await import('vosk-browser')
+    this.model = await createModel(url, -1)
+    if (this.state === 'loading') this.set('off')
+  }
+
+  /** Offline English speech-to-text with the same Vosk model (voice fallback without a Groq key). */
+  async transcribe(pcm: Int16Array): Promise<string> {
+    await this.loadModel()
+    const rec = new this.model!.KaldiRecognizer(16000)
+    const parts: string[] = []
+    return new Promise((resolve) => {
+      let idle = 0
+      const finish = (): void => {
+        window.clearTimeout(idle)
+        window.clearTimeout(cap)
+        try {
+          rec.remove()
+        } catch {
+          // already freed
+        }
+        resolve(parts.join(' ').trim())
+      }
+      const cap = window.setTimeout(finish, 6000)
+      rec.on('result', (msg) => {
+        const t = ((msg as unknown as { result?: { text?: string } }).result?.text ?? '').trim()
+        if (t) parts.push(t)
+        window.clearTimeout(idle)
+        idle = window.setTimeout(finish, 400)
+      })
+      const f = new Float32Array(pcm.length)
+      for (let i = 0; i < pcm.length; i++) f[i] = pcm[i] / 32768
+      rec.acceptWaveformFloat(f, 16000)
+      rec.retrieveFinalResult()
+    })
   }
 
   private feed(pcm: Int16Array, rms: number): void {

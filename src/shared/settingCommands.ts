@@ -58,8 +58,8 @@ export function settingPatch(key: string, raw: unknown, s: LunaSettings): { patc
       return st ? { patch: { speechStyle: st } } : bad('casual, balanced, formal or hinglish')
     }
     case 'read_aloud_provider': {
-      const p = (['gemini', 'elevenlabs', 'system'] as const).find((x) => x === v.toLowerCase())
-      return p ? { patch: { ttsProvider: p } } : bad('gemini, elevenlabs or system')
+      const p = (['neural', 'gemini', 'elevenlabs', 'system'] as const).find((x) => x === v.toLowerCase().replace(/^(edge|azure)$/, 'neural'))
+      return p ? { patch: { ttsProvider: p } } : bad('neural, gemini, elevenlabs or system')
     }
     case 'humor':
     case 'playfulness':

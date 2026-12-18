@@ -85,8 +85,8 @@ export function Drawer(): React.JSX.Element {
                 {voice.interview && ' | interview'}
               </span>
             </div>
-            <div className={`truncate text-[11px] ${voice.status === 'error' ? 'text-red-300' : 'text-zinc-500'}`} title={voice.detail}>
-              {voice.status === 'error' ? voice.detail : status || '...'}
+            <div className={`truncate text-[11px] ${voice.status === 'error' ? 'text-red-300' : voice.detail ? 'text-amber-300' : 'text-zinc-500'}`} title={voice.detail}>
+              {voice.status === 'error' || voice.detail ? voice.detail : status || '...'}
             </div>
           </div>
           <button

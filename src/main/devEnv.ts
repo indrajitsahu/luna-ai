@@ -13,7 +13,8 @@ export const ENV_KEYS: Partial<Record<SecretName, string>> = {
   openrouter: 'OPENROUTER_API_KEY',
   openai: 'OPENAI_API_KEY',
   elevenlabs: 'ELEVENLABS_API_KEY',
-  tavily: 'TAVILY_API_KEY'
+  tavily: 'TAVILY_API_KEY',
+  azure: 'AZURE_SPEECH_KEY'
 }
 
 export function parseEnv(text: string): Record<string, string> {

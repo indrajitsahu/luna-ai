@@ -115,6 +115,7 @@ export function PetView(): React.JSX.Element {
       }
     })
     voiceRef.current = voice
+    voice.transcribeLocal = (pcm) => wake.transcribe(pcm)
 
     const syncWake = (): void => {
       // a failed or finished voice session must hand the mic back to the wake listener
